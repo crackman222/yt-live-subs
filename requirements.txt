@@ -1,0 +1,4 @@
+websockets>=12
+pykakasi>=2.2
+yt-dlp
+python-dotenv

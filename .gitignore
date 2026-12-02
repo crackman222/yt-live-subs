@@ -1,0 +1,21 @@
+# Secrets
+.env
+
+# Downloaded Whisper models (hundreds of MB, re-downloaded on demand)
+models/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Partial downloads, editor/OS clutter
+*.part
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+test_assembler.py
+test_playback.py

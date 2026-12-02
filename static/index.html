@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Subtitles</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #ffffff; --text: #1d1d1f; --muted: #6b6b70; --line: #e3e2de;
+    --accent: #c2410c; --sub-bg: rgba(0,0,0,.72); --sub-ja: #ffe9a8; --sub-en: #ffffff; --sub-rom: #b9d7ff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #141416; --panel: #1d1d20; --text: #ececee; --muted: #9a9aa2; --line: #2e2e33; --accent: #fb923c; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 16px;
+           border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 16px; margin: 0; font-weight: 650; }
+  #title { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 200px; min-width: 0; }
+  #open { display: flex; gap: 6px; flex: 1 1 320px; }
+  #open input { flex: 1; min-width: 0; font: inherit; font-size: 13px; padding: 3px 9px; border-radius: 6px;
+                border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+  #open input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .pill { font-size: 12px; padding: 2px 9px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .pill.live { color: #fff; background: #dc2626; border-color: #dc2626; }
+  .pill.ok { color: var(--accent); border-color: var(--accent); }
+  .pill.err { color: #fff; background: #b91c1c; border-color: #b91c1c; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 16px; padding: 16px; height: calc(100vh - 56px); }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; height: auto; } }
+  .stage { position: relative; background: #000; border-radius: 10px; overflow: hidden; aspect-ratio: 16/9; align-self: start; }
+  .stage iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  .stage .empty { position: absolute; inset: 0; display: grid; place-items: center; color: #aaa; text-align: center; padding: 24px; }
+  .subs { position: absolute; left: 50%; bottom: 6%; transform: translateX(-50%); width: min(94%, 1100px);
+          display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; }
+  .subs .box { background: var(--sub-bg); padding: .25em .7em .35em; border-radius: 6px; text-align: center; transition: opacity .4s; }
+  .subs .box.old { opacity: .55; font-size: .8em; }
+  .subs .ja { color: var(--sub-ja); font-size: calc(var(--fs, 24px) * .95); line-height: 1.9; }
+  .subs .rom { color: var(--sub-rom); font-size: calc(var(--fs, 24px) * .62); }
+  .subs .en { color: var(--sub-en); font-size: var(--fs, 24px); font-weight: 600; line-height: 1.3; }
+  .subs .ja rt { font-size: .5em; color: #fff; opacity: .9; }
+  .partial { opacity: .65; }
+  .side { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 10px 12px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+  .controls label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+  .controls input { accent-color: var(--accent); }
+  .controls input[type=range] { width: 80px; }
+  .controls .row { display: flex; flex-wrap: wrap; gap: 8px 14px; width: 100%; }
+  button { font: inherit; font-size: 13px; padding: 3px 10px; border-radius: 6px; border: 1px solid var(--line);
+           background: transparent; color: var(--text); cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  #log { overflow-y: auto; flex: 1; padding: 4px 0; min-height: 240px; }
+  .item { padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  .item .ja { font-size: 17px; line-height: 2; }
+  .item .ja rt { font-size: .55em; color: var(--muted); }
+  .item .rom { font-size: 13px; color: var(--accent); }
+  .item .en { color: var(--muted); }
+  .item .meta { font-size: 11px; color: var(--muted); opacity: .8; font-variant-numeric: tabular-nums; }
+  .item.pending { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+  .hide-ja .ja, .hide-en .en, .hide-rom .rom { display: none; }
+  .hide-furi rt { display: none; }
+  /* Pop-out mode: subtitles only, for putting next to the real YouTube tab */
+  body.overlay { background: #000; }
+  body.overlay header, body.overlay .side { display: none; }
+  body.overlay main { display: block; padding: 0; height: 100vh; }
+  body.overlay .stage { aspect-ratio: auto; height: 100vh; border-radius: 0; }
+  body.overlay .stage iframe, body.overlay .stage .empty { display: none; }
+  body.overlay .subs { bottom: 50%; transform: translate(-50%, 50%); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Live Subtitles</h1>
+  <form id="open">
+    <input id="url" type="text" placeholder="Paste a YouTube link" aria-label="YouTube link" autocomplete="off" required>
+    <button>Start</button>
+  </form>
+  <span id="title">Connecting…</span>
+  <span id="live" class="pill live" hidden>LIVE</span>
+  <span id="engine" class="pill" hidden></span>
+  <span id="status" class="pill">starting</span>
+  <span id="lag" class="pill" title="Seconds between the end of a sentence and its finished subtitle">delay –</span>
+</header>
+<main>
+  <div class="stage" id="stage">
+    <div class="empty" id="empty">Paste a YouTube link above and press Start.<br>If the video can't be embedded, open it on YouTube and use “Pop out subtitles”.</div>
+    <div class="subs" id="subs"></div>
+  </div>
+  <aside class="side">
+    <div class="controls">
+      <div class="row">
+        <label><input type="checkbox" id="showJa" checked> 日本語</label>
+        <label><input type="checkbox" id="showFuri" checked> Furigana</label>
+        <label><input type="checkbox" id="showRom"> Romaji</label>
+        <label><input type="checkbox" id="showEn" checked> English</label>
+      </div>
+      <div class="row">
+        <label>Size <input type="range" id="size" min="14" max="44" value="24"></label>
+        <label title="Hold subtitles back so they line up with the video">Sync +<span id="holdVal">0</span>s
+          <input type="range" id="hold" min="0" max="15" step="0.5" value="0"></label>
+      </div>
+      <div class="row">
+        <button id="popout">Pop out subtitles</button>
+        <button id="save">Save transcript</button>
+      </div>
+    </div>
+    <div id="log"></div>
+  </aside>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('yls.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('yls.' + k, JSON.stringify(v)); } catch {} },
+};
+if (new URLSearchParams(location.search).get('mode') === 'overlay') document.body.classList.add('overlay');
+
+const lines = new Map();   // id -> latest line event
+const rows = new Map();    // id -> transcript element
+let embedded = false, isLive = false, videoId = null, frame = null;
+
+function embed(id) {
+  if (embedded || !id) return;
+  embedded = true;
+  videoId = id;
+  $('empty').hidden = true;
+  const f = frame = document.createElement('iframe');
+  f.src = `https://www.youtube.com/embed/${encodeURIComponent(id)}?autoplay=1&mute=1&playsinline=1&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`;
+  f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+  f.allowFullscreen = true;
+  $('stage').prepend(f);
+  watchPlayer();
+}
+
+// The embedded player sometimes thinks a live stream has ended (after a network
+// hiccup) and shows a dead replay button. While the stream is live, jump back to the live edge.
+function watchPlayer() {
+  if (!frame || !window.YT || !YT.Player) return;
+  const S = YT.PlayerState;
+  // For a normal video, the audio is held while the video isn't playing, so the subtitles stay in step.
+  const report = playing => isLive || fetch('/playing', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                                          body: JSON.stringify({ playing }) }).catch(() => {});
+  const player = new YT.Player(frame, { events: {
+    onReady: () => report(player.getPlayerState() === S.PLAYING),
+    onError: () => report(true),  // can't be embedded: don't hold the audio for a player that won't play
+    onStateChange: e => {
+      if (e.data === S.ENDED && isLive) setTimeout(() => player.loadVideoById(videoId), 1500);
+      if (e.data === S.PLAYING) report(true);
+      else if (e.data === S.PAUSED || e.data === S.BUFFERING) report(false);
+    },
+  } });
+}
+window.onYouTubeIframeAPIReady = watchPlayer;
+{ const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; document.head.append(s); }
+
+function fmt(t) { const s = Math.floor(t), m = Math.floor(s / 60), h = Math.floor(m / 60);
+  return (h ? h + ':' : '') + String(m % 60).padStart(h ? 2 : 1, '0') + ':' + String(s % 60).padStart(2, '0'); }
+
+// Japanese with <ruby> furigana, built with DOM calls so text is never parsed as HTML.
+function jaNode(ev) {
+  const div = document.createElement('div');
+  div.className = 'ja';
+  for (const [text, reading] of (ev.parts && ev.parts.length ? ev.parts : [[ev.ja, '']])) {
+    if (reading) {
+      const r = document.createElement('ruby');
+      r.append(text);
+      const rt = document.createElement('rt');
+      rt.textContent = reading;
+      r.append(rt);
+      div.append(r);
+    } else div.append(text);
+  }
+  return div;
+}
+function textNode(cls, text) { const d = document.createElement('div'); d.className = cls; d.textContent = text; return d; }
+
+function lineNodes(ev) {
+  return [jaNode(ev), textNode('rom', ev.romaji || ''), textNode('en' + (ev.en ? '' : ' partial'), ev.en || '…')];
+}
+
+function renderRow(ev) {
+  let el = rows.get(ev.id);
+  const log = $('log');
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+  if (!el) {
+    el = document.createElement('div');
+    rows.set(ev.id, el);
+    log.append(el);
+  }
+  el.className = 'item' + (ev.final ? '' : ' pending');
+  el.replaceChildren(textNode('meta', fmt(ev.stream_time) + (ev.delay != null ? ` · ${ev.delay}s delay` : '')), ...lineNodes(ev));
+  if (atBottom) log.scrollTop = log.scrollHeight;
+  if (ev.delay != null) $('lag').textContent = `delay ${ev.delay}s`;
+}
+
+// The overlay shows the two newest lines; the older one fades. Redrawn on a timer so "Sync" can hold lines back.
+let lastOverlay = '';
+function renderOverlay() {
+  const hold = parseFloat($('hold').value) * 1000, now = Date.now();
+  const ready = [...lines.values()].filter(l => l.first_seen * 1000 + hold <= now && (l.ja || l.en));
+  let shown = ready.slice(-2);
+  // Lines fade out after a while with nothing new.
+  const newest = shown[shown.length - 1];
+  if (newest && newest.final && now - (newest.updated + hold) > 8000) shown = [];
+  const key = JSON.stringify(shown.map(l => [l.id, l.ja, l.en]));
+  if (key === lastOverlay) return;
+  lastOverlay = key;
+  $('subs').replaceChildren(...shown.map((l, i) => {
+    const box = document.createElement('div');
+    box.className = 'box' + (i < shown.length - 1 ? ' old' : '');
+    box.append(...lineNodes(l));
+    return box;
+  }));
+}
+setInterval(renderOverlay, 200);
+
+function handle(ev) {
+  if (ev.type === 'status') {
+    $('status').textContent = ev.text;
+    $('status').className = 'pill' + (ev.text === 'listening' ? ' ok' : ev.text.startsWith('error') ? ' err' : '');
+  } else if (ev.type === 'meta') {
+    $('title').textContent = ev.title || '';
+    $('live').hidden = !ev.live;
+    isLive = !!ev.live;
+    embed(ev.video_id);
+  } else if (ev.type === 'reset') {
+    lines.clear(); rows.clear();
+    $('log').replaceChildren(); $('subs').replaceChildren(); lastOverlay = '';
+    if (frame) frame.remove();
+    frame = null; embedded = false; videoId = null; isLive = false;
+    $('empty').hidden = false; $('title').textContent = ''; $('live').hidden = true; $('lag').textContent = 'delay –';
+  } else if (ev.type === 'line') {
+    ev.updated = Date.now();
+    if (!embedded) $('empty').hidden = true;
+    lines.set(ev.id, ev);
+    renderRow(ev);
+  }
+}
+
+fetch('/config').then(r => r.json()).then(c => {
+  $('engine').textContent = c.engine === 'soniox' ? 'Soniox' : 'Whisper (offline)';
+  $('engine').hidden = false;
+  if (c.english_only) { $('showJa').checked = false; $('showJa').disabled = true; applyPrefs(); }
+}).catch(() => {});
+
+const es = new EventSource('/events');
+es.onmessage = m => handle(JSON.parse(m.data));
+es.onerror = () => { $('status').textContent = 'reconnecting'; $('status').className = 'pill'; };
+
+const toggles = { showJa: 'hide-ja', showFuri: 'hide-furi', showRom: 'hide-rom', showEn: 'hide-en' };
+function applyPrefs() {
+  for (const [id, cls] of Object.entries(toggles)) document.body.classList.toggle(cls, !$(id).checked);
+  $('showFuri').disabled = $('showRom').disabled = !$('showJa').checked;
+  document.documentElement.style.setProperty('--fs', $('size').value + 'px');
+  $('holdVal').textContent = $('hold').value;
+  const prefs = { size: $('size').value, hold: $('hold').value };
+  for (const id in toggles) prefs[id] = $(id).checked;
+  store.set('prefs', prefs);
+  lastOverlay = '';
+}
+const saved = store.get('prefs', null);
+if (saved) {
+  for (const id in toggles) if (id in saved) $(id).checked = saved[id];
+  if (saved.size) $('size').value = saved.size;
+  if (saved.hold) $('hold').value = saved.hold;
+}
+[...Object.keys(toggles), 'size', 'hold'].forEach(id => $(id).addEventListener('input', applyPrefs));
+applyPrefs();
+// Keep the pop-out window's toggles in step with the main page.
+window.addEventListener('storage', e => {
+  if (e.key !== 'yls.prefs' || !e.newValue) return;
+  const p = JSON.parse(e.newValue);
+  for (const id in toggles) $(id).checked = p[id];
+  $('size').value = p.size; $('hold').value = p.hold;
+  applyPrefs();
+});
+
+$('open').onsubmit = e => {
+  e.preventDefault();
+  $('title').textContent = 'Starting…';
+  fetch('/start', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ url: $('url').value.trim() }) })
+    .then(r => { if (!r.ok) throw r; })
+    .catch(() => { $('status').textContent = "error: couldn't start"; $('status').className = 'pill err'; });
+};
+
+$('popout').onclick = () => window.open('/?mode=overlay', 'subs', 'width=1000,height=300');
+$('save').onclick = () => {
+  const text = [...lines.values()].map(l =>
+    `[${fmt(l.stream_time)}]\n${l.ja}\n${l.parts && l.parts.some(p => p[1]) ? l.parts.map(([t, r]) => r ? `${t}(${r})` : t).join('') + '\n' : ''}${l.romaji ? l.romaji + '\n' : ''}${l.en}\n`
+  ).join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+  a.download = `transcript-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.txt`;
+  a.click();
+};
+</script>
+</body>
+</html>

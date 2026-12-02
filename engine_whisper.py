@@ -1,0 +1,179 @@
+"""Free offline engine: Silero VAD + Whisper (sherpa-onnx) on your CPU.
+
+Slower and less accurate than Soniox, but needs no account or internet once the
+model is downloaded. Install its extras with: pip install -r requirements-offline.txt
+"""
+
+import os
+import queue
+import re
+import shutil
+import tarfile
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+import sherpa_onnx
+
+SAMPLE_RATE = 16000
+RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models"
+
+# Phrases Whisper tends to invent on silence, music or applause in Japanese streams.
+HALLUCINATIONS = [
+    "ご視聴ありがとうございました", "ご視聴ありがとうございます", "チャンネル登録", "お疲れ様でした",
+    "thank you for watching", "thanks for watching", "please subscribe", "subtitles by",
+]
+
+
+def _download(url, dest, log, tries=10):
+    for i in range(tries):
+        try:
+            return _fetch(url, dest, log)
+        except OSError as e:  # timeouts, resets, URLError; .part is kept, so the retry resumes
+            if i == tries - 1:
+                raise
+            log(f"  download interrupted ({e}), retrying")
+            time.sleep(3)
+
+
+def _fetch(url, dest, log):
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    have = tmp.stat().st_size if tmp.exists() else 0
+    log(f"Downloading {url}" + (f" (resuming at {have >> 20} MB)" if have else ""))
+    req = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
+    try:
+        r = urllib.request.urlopen(req, timeout=60)
+    except urllib.error.HTTPError as e:
+        if e.code != 416:  # 416 = nothing left to send: the .part is already complete
+            raise
+        return tmp.rename(dest)
+    with r:
+        if r.status != 206:  # server ignored the Range: start over
+            have = 0
+        total = have + int(r.headers.get("Content-Length") or 0)
+        done, last = have, have
+        with open(tmp, "ab" if have else "wb") as f:
+            while chunk := r.read(1 << 20):
+                f.write(chunk)
+                done += len(chunk)
+                if total and done - last > total / 10:
+                    last = done
+                    log(f"  {done * 100 // total}% of {total >> 20} MB")
+    tmp.rename(dest)
+
+
+def ensure_models(size, cache, log):
+    """Download the Whisper model (int8 only) and the Silero VAD into the cache."""
+    cache.mkdir(parents=True, exist_ok=True)
+    vad = cache / "silero_vad.onnx"
+    if not vad.exists():
+        _download(f"{RELEASES}/silero_vad.onnx", vad, log)
+    mdir = cache / f"whisper-{size}"
+    files = {k: mdir / f"{size}-{k}" for k in ("encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt")}
+    if not all(p.exists() for p in files.values()):
+        mdir.mkdir(exist_ok=True)
+        archive = cache / f"sherpa-onnx-whisper-{size}.tar.bz2"
+        if not archive.exists():
+            _download(f"{RELEASES}/sherpa-onnx-whisper-{size}.tar.bz2", archive, log)
+        log("Unpacking model, this takes a minute or two the first time")
+        wanted = {p.name for p in files.values()}
+        with tarfile.open(archive, "r:bz2") as tar:
+            for m in tar:
+                name = os.path.basename(m.name)
+                if m.isfile() and name in wanted:
+                    with tar.extractfile(m) as src, open(mdir / name, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+        archive.unlink()
+    return vad, files
+
+
+def clean(text):
+    text = text.strip()
+    if not text or any(h in text.lower() for h in HALLUCINATIONS):
+        return ""
+    return re.sub(r"(.{1,6}?)\1{4,}", r"\1\1", text)  # collapse runaway repetition
+
+
+class Recognizers:
+    def __init__(self, files, source, threads, english_only):
+        enc, dec, tok = (str(files[k]) for k in ("encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt"))
+        mk = lambda task: sherpa_onnx.OfflineRecognizer.from_whisper(
+            enc, dec, tok, language=source, task=task, num_threads=threads)
+        self.jobs = [("en", mk("translate"))] + ([] if english_only else [("ja", mk("transcribe"))])
+
+    def __call__(self, audio):
+        out = {}
+
+        def work(key, rec):
+            s = rec.create_stream()
+            s.accept_waveform(SAMPLE_RATE, audio)
+            rec.decode_stream(s)
+            out[key] = clean(s.result.text)
+
+        # Original and translation run in parallel; each recognizer has its own threads.
+        ts = [threading.Thread(target=work, args=j) for j in self.jobs]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        return out.get("ja", ""), out.get("en", "")
+
+
+def run(args, audio, emit, status, log, stop, cache):
+    vad_path, files = ensure_models(args.model, cache, log)
+    log(f"Loading Whisper {args.model} ...")
+    recog = Recognizers(files, args.source, args.threads, args.english_only)
+
+    vcfg = sherpa_onnx.VadModelConfig()
+    vcfg.silero_vad.model = str(vad_path)
+    vcfg.silero_vad.threshold = 0.5
+    vcfg.silero_vad.min_silence_duration = args.min_silence
+    vcfg.silero_vad.min_speech_duration = 0.25
+    vcfg.silero_vad.max_speech_duration = args.max_segment
+    vcfg.sample_rate = SAMPLE_RATE
+    vad = sherpa_onnx.VoiceActivityDetector(vcfg, buffer_size_in_seconds=60)
+    segments = queue.Queue()
+
+    def worker():
+        n = 0
+        while True:
+            seg = segments.get()
+            if seg is None:
+                return
+            samples, start, cut_at = seg
+            # If the CPU fell behind, merge waiting segments into one call so we catch up.
+            while not segments.empty() and len(samples) < 25 * SAMPLE_RATE:
+                nxt = segments.get()
+                if nxt is None:
+                    segments.put(None)
+                    break
+                samples = np.concatenate([samples, np.zeros(SAMPLE_RATE // 5, np.float32), nxt[0]])
+            ja, en = recog(samples)
+            if ja or en:
+                n += 1
+                emit(n, ja, en, True, start, round(time.time() - cut_at, 2), time.time())
+
+    th = threading.Thread(target=worker, daemon=True)
+    th.start()
+    status("listening")
+
+    def push_ready():
+        while not vad.empty():
+            seg = vad.front
+            segments.put((np.array(seg.samples, dtype=np.float32), seg.start / SAMPLE_RATE, time.time()))
+            vad.pop()
+
+    try:
+        while not stop.is_set():
+            data = audio.read(SAMPLE_RATE // 10 * 2)
+            if not data:
+                break
+            vad.accept_waveform(np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0)
+            push_ready()
+        vad.flush()
+        push_ready()
+    finally:
+        segments.put(None)
+        th.join()
