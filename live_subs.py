@@ -53,10 +53,12 @@ def resolve_stream(url):
     return info["url"], headers, live, info.get("title", url), info.get("id")
 
 
-def start_ffmpeg(src, headers="", live=False, realtime=False):
+def start_ffmpeg(src, headers="", live=False, realtime=False, start=0.0):
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin"]
     if headers and src.startswith("http"):
         cmd += ["-headers", headers]
+    if start > 0:
+        cmd += ["-ss", f"{start:.2f}"]  # overlay: begin where the YouTube tab currently is
     if live:
         cmd += ["-live_start_index", "-1"]  # start at the newest HLS segment for the lowest delay
     if realtime:

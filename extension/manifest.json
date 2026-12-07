@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Live Subtitles Bridge",
+  "version": "1.0",
+  "description": "Tells the Live Subtitles overlay on this computer which YouTube video you're watching, and whether it's playing.",
+  "host_permissions": ["https://www.youtube.com/*", "http://127.0.0.1/*"],
+  "background": { "service_worker": "background.js", "scripts": ["background.js"] },
+  "content_scripts": [
+    { "matches": ["https://www.youtube.com/*"], "js": ["content.js"], "run_at": "document_idle" },
+    { "matches": ["https://www.youtube.com/*"], "js": ["page.js"], "run_at": "document_idle", "world": "MAIN" }
+  ],
+  "action": { "default_title": "Live Subtitles: overlay not running" },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "live-subtitles-bridge@local",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": { "required": ["none"] }
+    }
+  }
+}

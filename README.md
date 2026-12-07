@@ -41,6 +41,31 @@ For normal (not live) videos, pausing the embedded video pauses the subtitles to
 
 It also works on normal videos and local files, played at real speed: `python3 live_subs.py lecture.mp4 --realtime`.
 
+## Overlay mode: subtitles floating over your browser
+
+`overlay.py` is a second way to use the app. Instead of a web page, it shows only the subtitles in a small window that stays on top of everything, and it follows whatever YouTube video you're watching in Chrome, Edge or Firefox. You don't paste any links.
+
+**One-time setup: install the bridge extension.** It tells the overlay which YouTube video is open and whether it's playing, paused or skipped ahead. It only talks to the overlay on your own computer (127.0.0.1).
+1. Open `chrome://extensions` (or `edge://extensions` in Edge).
+2. Turn on **Developer mode**.
+3. Click **Load unpacked** and pick the `extension` folder inside this folder.
+
+**Firefox** (version 140 or newer) uses the same `extension` folder:
+1. Open `about:debugging#/runtime/this-firefox`.
+2. Click **Load Temporary Add-on…** and pick `extension/manifest.json`.
+3. Firefox can leave the extension's access to YouTube turned off, and then the overlay never sees your tab. If the extension's toolbar icon shows a red **!**, click it, allow access, then reload the YouTube tab. (You can also turn it on in `about:addons` → **Live Subtitles Bridge** → **Permissions**.)
+
+Firefox removes temporary add-ons when it restarts, so you'll repeat steps 1 and 2 after each restart. To keep it installed for good, Firefox needs the add-on signed. You can do that for free by uploading the folder as an unlisted add-on at addons.mozilla.org, or use Firefox Developer Edition with `xpinstall.signatures.required` set to `false` in `about:config`.
+
+**Run it:** double-click `start_overlay.bat` (or run `python overlay.py`), then play a YouTube video. The extension's icon shows a green **ON** when it's connected.
+
+- **Follows the video:** for live streams it listens from the live edge and holds subtitles back to match how far behind live your player is ("Auto-sync"). For normal videos it starts where you are, stops when you pause and restarts when you skip. Ads pause it.
+- **Which tab:** the YouTube tab you're looking at. If you switch to another tab or app, it keeps following the last YouTube video.
+- **Move it** by dragging. **Scroll** to change the text size, **Ctrl+scroll** to change the width. Position and settings are remembered.
+- **Right-click** for: 日本語 / Furigana / Romaji / English, show earlier or later, see-through background, lock, hide, quit. Keys while it's focused: `j` `f` `r` `e` toggle the parts, `+`/`-` size, `[`/`]` timing, `Esc` quits.
+- **Lock** (Windows) lets clicks pass through to the video underneath. **Ctrl+Alt+L** unlocks it, **Ctrl+Alt+H** hides or shows it.
+- It uses the same engine and Soniox key as the main app (`--engine whisper` works too). Subtitles need normal playback speed for non-live videos.
+
 ## Options
 
 | Option | Default | What it does |
