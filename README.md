@@ -41,6 +41,18 @@ For normal (not live) videos, pausing the embedded video pauses the subtitles to
 
 It also works on normal videos and local files, played at real speed: `python3 live_subs.py lecture.mp4 --realtime`.
 
+### Use it from a phone or another computer
+
+By default the page listens only on this computer. To reach it from another device on the same Wi-Fi, start it with `--host 0.0.0.0`:
+
+```
+python3 live_subs.py --host 0.0.0.0 "https://www.youtube.com/watch?v=VIDEO_ID"
+```
+
+The terminal then prints an address such as `http://192.168.1.20:8765/`; open that on the other device. If it doesn't load, allow inbound TCP port 8765 in your firewall (Windows asks the first time; on Linux, `sudo ufw allow 8765/tcp`; on macOS, allow Python in System Settings → Network → Firewall).
+
+Anyone on your network can open the page and start streams, and Soniox charges go to your key. Don't expose the port to the internet.
+
 ## Options
 
 | Option | Default | What it does |
@@ -50,6 +62,7 @@ It also works on normal videos and local files, played at real speed: `python3 l
 | `--soniox-model` | `stt-rt-v6` | Soniox real-time model name. |
 | `--source ja` / `--target en` | ja → en | Spoken language and translation language. |
 | `--port 8765` | 8765 | Port for the subtitle page. |
+| `--host 0.0.0.0` | `127.0.0.1` | Address to listen on. Use `0.0.0.0` to reach the page from other devices on your local network. |
 | `--no-browser` | off | Don't open the page automatically. |
 | `--model small` | small | Whisper engine only: which model to use. See [Offline models](#offline-models). |
 | `--english-only` | off | Whisper engine only: skip the Japanese line, about 2x faster. |

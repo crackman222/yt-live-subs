@@ -12,6 +12,7 @@ import json
 import os
 import queue
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -37,6 +38,21 @@ STATIC = Path(__file__).resolve().parent / "static"
 
 def log(*a):
     print(time.strftime("[%H:%M:%S]"), *a, file=sys.stderr, flush=True)
+
+
+def lan_ip():
+    """This computer's address on the local network, if one can be found."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))  # picks the outbound interface; sends nothing
+        return s.getsockname()[0]
+    except OSError:
+        try:
+            return socket.gethostbyname(socket.gethostname())
+        except OSError:
+            return None
+    finally:
+        s.close()
 
 
 # ---------------------------------------------------------------- audio
@@ -367,6 +383,8 @@ def main():
     p.add_argument("--source", default="ja", help="spoken language, default ja")
     p.add_argument("--target", default="en", help="translation language, default en")
     p.add_argument("--realtime", action="store_true", help="read a local file at playback speed")
+    p.add_argument("--host", default="127.0.0.1",
+                   help="address to listen on (default 127.0.0.1; use 0.0.0.0 for your local network)")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--no-browser", action="store_true", help="don't open the subtitle page automatically")
     g = p.add_argument_group("Soniox")
@@ -477,11 +495,15 @@ def main():
         log("Done. Paste another link on the page, or press Ctrl+C to quit.")
 
     config = {"engine": args.engine, "english_only": args.engine == "whisper" and args.english_only}
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(hub, config, start, set_playing))
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(hub, config, start, set_playing))
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     page = f"http://127.0.0.1:{args.port}/"
     log(f"Subtitle page: {page}")
+    if args.host not in ("127.0.0.1", "localhost"):
+        addr = args.host if args.host != "0.0.0.0" else lan_ip()
+        if addr and not addr.startswith("127."):
+            log(f"From other devices: http://{addr}:{args.port}/")
     if args.url:
         start(args.url)
     else:
