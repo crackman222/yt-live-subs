@@ -27,7 +27,7 @@ Speech recognition and translation use **Soniox** (about $0.18 per hour of audio
 python3 live_subs.py "https://www.youtube.com/watch?v=VIDEO_ID"
 ```
 
-Or run `python3 live_subs.py` with no link and paste one into the box at the top of the page. Pasting a new link there at any time switches to that stream.
+Or run `python3 live_subs.py` with no link and use the box at the top of the page: paste a link, or type words to search YouTube and pick a result. Pasting a new link or choosing another result at any time switches to that stream. Search uses yt-dlp, so it needs no YouTube API key; it also uses YouTube's “Live now” filter, so a channel's current stream is listed at the top.
 
 A page opens at http://127.0.0.1:8765 with the video, subtitles on top and a transcript on the right. Text appears while the person is still speaking (faded) and firms up as Soniox becomes sure. Press Ctrl+C in the terminal to stop.
 
@@ -65,6 +65,17 @@ Firefox removes temporary add-ons when it restarts, so you'll repeat steps 1 and
 - **Right-click** for: 日本語 / Furigana / Romaji / English, show earlier or later, see-through background, lock, hide, quit. Keys while it's focused: `j` `f` `r` `e` toggle the parts, `+`/`-` size, `[`/`]` timing, `Esc` quits.
 - **Lock** (Windows) lets clicks pass through to the video underneath. **Ctrl+Alt+L** unlocks it, **Ctrl+Alt+H** hides or shows it.
 - It uses the same engine and Soniox key as the main app (`--engine whisper` works too). Subtitles need normal playback speed for non-live videos.
+### Use it from a phone or another computer
+
+By default the page listens only on this computer. To reach it from another device on the same Wi-Fi, start it with `--host 0.0.0.0`:
+
+```
+python3 live_subs.py --host 0.0.0.0 "https://www.youtube.com/watch?v=VIDEO_ID"
+```
+
+The terminal then prints an address such as `http://192.168.1.20:8765/`; open that on the other device. If it doesn't load, allow inbound TCP port 8765 in your firewall (Windows asks the first time; on Linux, `sudo ufw allow 8765/tcp`; on macOS, allow Python in System Settings → Network → Firewall).
+
+Anyone on your network can open the page and start streams, and Soniox charges go to your key. Don't expose the port to the internet.
 
 ## Options
 
@@ -75,13 +86,14 @@ Firefox removes temporary add-ons when it restarts, so you'll repeat steps 1 and
 | `--soniox-model` | `stt-rt-v6` | Soniox real-time model name. |
 | `--source ja` / `--target en` | ja → en | Spoken language and translation language. |
 | `--port 8765` | 8765 | Port for the subtitle page. |
+| `--host 0.0.0.0` | `127.0.0.1` | Address to listen on. Use `0.0.0.0` to reach the page from other devices on your local network. |
 | `--no-browser` | off | Don't open the page automatically. |
 | `--model small` | small | Whisper engine only: which model to use. See [Offline models](#offline-models). |
 | `--english-only` | off | Whisper engine only: skip the Japanese line, about 2x faster. |
 
 ## Offline models
 
-The Whisper engine downloads its model the first time you use it and keeps it in the `models` folder inside this project, one folder per model. Later runs use that copy and download nothing. If a download is cut off, the next run continues where it stopped.
+The models are OpenAI's Whisper weights converted to ONNX by the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) project, and are downloaded from its [asr-models release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models). The Whisper engine downloads its model the first time you use it and keeps it in the `models` folder inside this project, one folder per model. Later runs use that copy and download nothing. If a download is cut off, the next run continues where it stopped.
 
 | `--model` | Download | Notes |
 |---|---|---|

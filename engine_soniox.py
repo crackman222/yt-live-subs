@@ -37,7 +37,8 @@ class Assembler:
         i = self.next_id
         self.next_id += 1
         self.lines[i] = {"ja": "", "en": "", "ja_p": "", "en_p": "", "closed": False,
-                         "en_done": False, "start_ms": None, "end_ms": None, "first_seen": None}
+                         "en_done": False, "translatable": False,
+                         "start_ms": None, "end_ms": None, "first_seen": None}
         return i
 
     def feed(self, tokens, offset_ms=0):
@@ -70,6 +71,11 @@ class Assembler:
             else:
                 line = self.lines[self.ja_idx]
                 line["ja"] += text
+                # "none" is spoken text that Soniox did not translate (usually English,
+                # the target language). If it is all a line contains, no translation
+                # will ever arrive for it, and it must not hold up the next line's English.
+                if t.get("translation_status") != "none":
+                    line["translatable"] = True
                 if line["start_ms"] is None and t.get("start_ms") is not None:
                     line["start_ms"] = t["start_ms"] + offset_ms
                 if t.get("end_ms") is not None:
@@ -86,6 +92,8 @@ class Assembler:
         if not line["ja"].strip():
             return
         line["closed"] = True
+        if not line["translatable"]:
+            line["en_done"] = True  # nothing to translate: don't wait for English
         changed.add(self.ja_idx)
         self.ja_idx = self._new()
         # The translation often finishes before <end> arrives: move on now, or the next
@@ -93,8 +101,12 @@ class Assembler:
         self._advance_en()
 
     def _advance_en(self):
-        line = self.lines[self.en_idx]
-        if line["closed"] and self.en_idx < self.ja_idx and TERMINAL.search(line["en"]):
+        while self.en_idx < self.ja_idx:
+            line = self.lines[self.en_idx]
+            if not line["closed"]:
+                break
+            if not (line["en_done"] or TERMINAL.search(line["en"])):
+                break
             line["en_done"] = True
             self.en_idx += 1
 

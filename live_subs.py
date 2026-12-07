@@ -12,15 +12,17 @@ import json
 import os
 import queue
 import shutil
+import socket
 import subprocess
 import sys
 import threading
 import time
 import webbrowser
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from dotenv import load_dotenv
 
@@ -36,6 +38,21 @@ STATIC = Path(__file__).resolve().parent / "static"
 
 def log(*a):
     print(time.strftime("[%H:%M:%S]"), *a, file=sys.stderr, flush=True)
+
+
+def lan_ip():
+    """This computer's address on the local network, if one can be found."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))  # picks the outbound interface; sends nothing
+        return s.getsockname()[0]
+    except OSError:
+        try:
+            return socket.gethostbyname(socket.gethostname())
+        except OSError:
+            return None
+    finally:
+        s.close()
 
 
 # ---------------------------------------------------------------- audio
@@ -54,6 +71,100 @@ def resolve_stream(url):
 
 
 def start_ffmpeg(src, headers="", live=False, realtime=False, start=0.0):
+# ---------------------------------------------------------------- YouTube search
+
+SEARCH_TTL = 300  # seconds a search result is reused, so repeating a search is instant
+SEARCH_LIMIT = 12
+LIVE_LIMIT = 8
+LIVE_FILTER = "EgJAAQ%3D%3D"  # YouTube's "Live now" search filter
+_search_cache = {}  # (query, limit, live_only) -> (when, results)
+_search_lock = threading.Lock()
+
+
+def _youtube_result(e):
+    return {
+        "id": e["id"],
+        "title": e.get("title") or e["id"],
+        "channel": e.get("uploader") or e.get("channel") or "",
+        "duration": e.get("duration"),
+        "live": bool(e.get("is_live")) or e.get("live_status") == "is_live",
+        "url": f"https://www.youtube.com/watch?v={e['id']}",
+        "thumbnail": f"https://i.ytimg.com/vi/{e['id']}/mqdefault.jpg",
+    }
+
+
+def search_youtube(query, limit=SEARCH_LIMIT, live_only=False):
+    """Search YouTube with yt-dlp (no API key) and return a small list for the page.
+
+    `live_only` uses YouTube's "Live now" filter, which finds a channel's stream
+    even when a plain search buries it under older videos."""
+    import yt_dlp
+
+    key = (query.strip().lower()[:200], limit, live_only)
+    now = time.time()
+    with _search_lock:
+        hit = _search_cache.get(key)
+        if hit and now - hit[0] < SEARCH_TTL:
+            return hit[1]
+
+    opts = {"quiet": True, "no_warnings": True, "extract_flat": True,
+            "noplaylist": True, "skip_download": True, "playlistend": limit + 8}
+    if live_only:
+        url = f"https://www.youtube.com/results?search_query={quote(query)}&sp={LIVE_FILTER}"
+    else:
+        url = f"ytsearch{limit + 8}:{query}"  # a few extra, to replace channel/playlist cards
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+
+    results = []
+    for e in info.get("entries") or []:
+        vid = (e or {}).get("id") or ""
+        # Search pages mix in channel and playlist cards (long ids); keep only videos.
+        if len(vid) != 11:
+            continue
+        r = _youtube_result(e)
+        if live_only and not r["live"]:
+            continue
+        results.append(r)
+        if len(results) >= limit:
+            break
+
+    with _search_lock:
+        _search_cache[key] = (now, results)
+        while len(_search_cache) > 50:  # oldest first
+            _search_cache.pop(next(iter(_search_cache)))
+    return results
+
+
+def search_youtube_page(query):
+    """Plain search plus YouTube's live filter, run together.
+
+    Returns (live, videos), with live streams first and no duplicates."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        live_future = pool.submit(search_youtube, query, LIVE_LIMIT, True)
+        all_future = pool.submit(search_youtube, query, SEARCH_LIMIT, False)
+        try:
+            live = live_future.result()
+        except Exception as e:
+            log(f"Live search failed: {e}")
+            live = []
+        try:
+            videos = all_future.result()
+        except Exception:
+            if not live:
+                raise
+            videos = []
+
+    seen = set()
+    live_out = []
+    for r in live + [r for r in videos if r["live"]]:
+        if r["id"] not in seen:
+            seen.add(r["id"])
+            live_out.append(r)
+    return live_out, [r for r in videos if not r["live"]]
+
+
+def start_ffmpeg(src, headers="", live=False, realtime=False):
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin"]
     if headers and src.startswith("http"):
         cmd += ["-headers", headers]
@@ -196,11 +307,24 @@ def make_handler(hub, config, start, set_playing):
             self.wfile.write(body)
 
         def do_GET(self):
-            path = urlparse(self.path).path
+            parsed = urlparse(self.path)
+            path = parsed.path
             if path in ("/", "/index.html"):
                 self._send((STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
             elif path == "/config":
                 self._send(json.dumps(config).encode(), "application/json")
+            elif path == "/search":
+                q = (parse_qs(parsed.query).get("q") or [""])[0].strip()
+                if not q:
+                    return self._send(b"missing q", "text/plain", 400)
+                try:
+                    live, results = search_youtube_page(q)
+                except Exception as e:
+                    log(f"Search failed: {e}")
+                    return self._send(json.dumps({"error": "search failed, check your connection"}).encode(),
+                                      "application/json", 502)
+                self._send(json.dumps({"live": live, "results": results},
+                                      ensure_ascii=False).encode(), "application/json")
             elif path == "/events":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -262,6 +386,8 @@ def main():
     p.add_argument("--source", default="ja", help="spoken language, default ja")
     p.add_argument("--target", default="en", help="translation language, default en")
     p.add_argument("--realtime", action="store_true", help="read a local file at playback speed")
+    p.add_argument("--host", default="127.0.0.1",
+                   help="address to listen on (default 127.0.0.1; use 0.0.0.0 for your local network)")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--no-browser", action="store_true", help="don't open the subtitle page automatically")
     g = p.add_argument_group("Soniox")
@@ -372,11 +498,15 @@ def main():
         log("Done. Paste another link on the page, or press Ctrl+C to quit.")
 
     config = {"engine": args.engine, "english_only": args.engine == "whisper" and args.english_only}
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(hub, config, start, set_playing))
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(hub, config, start, set_playing))
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     page = f"http://127.0.0.1:{args.port}/"
     log(f"Subtitle page: {page}")
+    if args.host not in ("127.0.0.1", "localhost"):
+        addr = args.host if args.host != "0.0.0.0" else lan_ip()
+        if addr and not addr.startswith("127."):
+            log(f"From other devices: http://{addr}:{args.port}/")
     if args.url:
         start(args.url)
     else:

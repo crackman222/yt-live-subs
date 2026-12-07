@@ -7,10 +7,10 @@
 <style>
   :root {
     --bg: #f6f5f2; --panel: #ffffff; --text: #1d1d1f; --muted: #6b6b70; --line: #e3e2de;
-    --accent: #c2410c; --sub-bg: rgba(0,0,0,.72); --sub-ja: #ffe9a8; --sub-en: #ffffff; --sub-rom: #b9d7ff;
+    --accent: #ff0000; --sub-bg: rgba(0,0,0,.72); --sub-ja: #ffe9a8; --sub-en: #ffffff; --sub-rom: #b9d7ff;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #141416; --panel: #1d1d20; --text: #ececee; --muted: #9a9aa2; --line: #2e2e33; --accent: #fb923c; }
+    :root { --bg: #141416; --panel: #1d1d20; --text: #ececee; --muted: #9a9aa2; --line: #2e2e33; --accent: #ff0000; }
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
@@ -20,10 +20,29 @@
            border-bottom: 1px solid var(--line); background: var(--panel); }
   header h1 { font-size: 16px; margin: 0; font-weight: 650; }
   #title { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 200px; min-width: 0; }
-  #open { display: flex; gap: 6px; flex: 1 1 320px; }
+  #open { display: flex; gap: 6px; flex: 1 1 320px; position: relative; }
   #open input { flex: 1; min-width: 0; font: inherit; font-size: 13px; padding: 3px 9px; border-radius: 6px;
                 border: 1px solid var(--line); background: var(--bg); color: var(--text); }
   #open input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  #results { position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 20;
+             background: var(--panel); border: 1px solid var(--line); border-radius: 9px;
+             box-shadow: 0 12px 32px rgba(0,0,0,.22); max-height: min(60vh, 460px); overflow-y: auto; }
+  #results .note { padding: 10px 12px; color: var(--muted); font-size: 13px; }
+  #results .section { position: sticky; top: 0; z-index: 1; padding: 6px 12px 5px; background: var(--bg);
+                      color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .08em;
+                      text-transform: uppercase; border-bottom: 1px solid var(--line); }
+  #results .section.live { color: var(--accent); }
+  .res { display: flex; gap: 10px; align-items: center; width: 100%; padding: 8px 10px; text-align: left;
+         border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; }
+  .res:last-child { border-bottom: 0; }
+  .res:hover, .res:focus { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+  .res img { width: 80px; height: 45px; flex: none; object-fit: cover; border-radius: 4px; background: var(--bg); }
+  .res .txt { flex: 1; min-width: 0; }
+  .res .pill { flex: none; }
+  .res .res-title { font-size: 13px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2;
+                    -webkit-box-orient: vertical; overflow: hidden; }
+  .res .res-meta { font-size: 11px; color: var(--muted); margin-top: 2px; white-space: nowrap;
+                   overflow: hidden; text-overflow: ellipsis; }
   .pill { font-size: 12px; padding: 2px 9px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
   .pill.live { color: #fff; background: #dc2626; border-color: #dc2626; }
   .pill.ok { color: var(--accent); border-color: var(--accent); }
@@ -74,8 +93,9 @@
 <header>
   <h1>Live Subtitles</h1>
   <form id="open">
-    <input id="url" type="text" placeholder="Paste a YouTube link" aria-label="YouTube link" autocomplete="off" required>
+    <input id="url" type="text" placeholder="Paste a YouTube link or search YouTube" aria-label="YouTube link or search" autocomplete="off" required>
     <button>Start</button>
+    <div id="results" hidden></div>
   </form>
   <span id="title">Connecting…</span>
   <span id="live" class="pill live" hidden>LIVE</span>
@@ -277,14 +297,94 @@ window.addEventListener('storage', e => {
   applyPrefs();
 });
 
-$('open').onsubmit = e => {
-  e.preventDefault();
-  $('title').textContent = 'Starting…';
-  fetch('/start', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ url: $('url').value.trim() }) })
+// The top box takes a link or search words. A link starts right away; anything else
+// searches YouTube (through the local server, so no API key) and shows a result list.
+const results = $('results');
+const note = text => { const d = document.createElement('div'); d.className = 'note'; d.textContent = text; return d; };
+function closeResults() { results.hidden = true; results.replaceChildren(); }
+
+function looksLikeUrl(v) {
+  return /^(https?:\/\/|www\.|youtu\.be\/|m\.youtube\.com\/|youtube\.com\/)/i.test(v)
+      || /^[\w-]+(?:\.[\w-]+)+(?:\/|$)/.test(v)                     // a bare domain
+      || /^[a-z]:[\\/]/i.test(v)                                    // Windows path
+      || /^\.{0,2}[\\/]/.test(v)                                    // Unix or relative path
+      || /\.(mp4|mkv|webm|mov|mp3|m4a|wav|flac|ogg|ts)$/i.test(v);  // media file
+}
+
+function start(value, label) {
+  $('title').textContent = label || 'Starting…';
+  return fetch('/start', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                           body: JSON.stringify({ url: value }) })
     .then(r => { if (!r.ok) throw r; })
     .catch(() => { $('status').textContent = "error: couldn't start"; $('status').className = 'pill err'; });
+}
+
+function resultButton(v) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'res';
+  b.title = v.title;
+  const img = document.createElement('img');
+  img.src = v.thumbnail; img.alt = ''; img.loading = 'lazy';
+  const txt = document.createElement('span');
+  txt.className = 'txt';
+  const t = document.createElement('span');
+  t.className = 'res-title'; t.textContent = v.title;
+  const m = document.createElement('span');
+  m.className = 'res-meta';
+  const bits = [v.channel];
+  if (!v.live && v.duration != null) bits.push(fmt(v.duration));
+  m.textContent = bits.filter(Boolean).join(' · ');
+  txt.append(t, m);
+  b.append(img, txt);
+  if (v.live) {
+    const p = document.createElement('span');
+    p.className = 'pill live'; p.textContent = 'LIVE';
+    b.append(p);
+  }
+  b.onclick = () => { $('url').value = v.url; closeResults(); start(v.url); };
+  return b;
+}
+
+function section(text, live) {
+  const d = document.createElement('div');
+  d.className = 'section' + (live ? ' live' : '');
+  d.textContent = text;
+  return d;
+}
+
+let searchSeq = 0;
+async function search(q) {
+  const seq = ++searchSeq;
+  results.hidden = false;
+  results.replaceChildren(note('Searching YouTube…'));
+  try {
+    const r = await fetch('/search?q=' + encodeURIComponent(q));
+    const data = await r.json().catch(() => ({}));
+    if (seq !== searchSeq) return;  // a newer search took over
+    if (!r.ok) throw new Error(data.error || 'search failed');
+    const live = data.live || [], videos = data.results || [];
+    if (!live.length && !videos.length) { results.replaceChildren(note('No results.')); return; }
+    const nodes = [];
+    if (live.length) nodes.push(section('Live now', true), ...live.map(resultButton));
+    if (videos.length) nodes.push(section(live.length ? 'Videos' : 'Results'), ...videos.map(resultButton));
+    results.replaceChildren(...nodes);
+  } catch (err) {
+    if (seq === searchSeq) results.replaceChildren(note("Couldn't search: " + err.message));
+  }
+}
+
+$('open').onsubmit = e => {
+  e.preventDefault();
+  const v = $('url').value.trim();
+  if (!v) return;
+  if (looksLikeUrl(v)) { closeResults(); start(v); }
+  else search(v);
 };
+document.addEventListener('click', e => {
+  if (!results.hidden && !$('open').contains(e.target)) closeResults();
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeResults(); });
 
 $('popout').onclick = () => window.open('/?mode=overlay', 'subs', 'width=1000,height=300');
 $('save').onclick = () => {
