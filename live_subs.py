@@ -70,7 +70,6 @@ def resolve_stream(url):
     return info["url"], headers, live, info.get("title", url), info.get("id")
 
 
-def start_ffmpeg(src, headers="", live=False, realtime=False, start=0.0):
 # ---------------------------------------------------------------- YouTube search
 
 SEARCH_TTL = 300  # seconds a search result is reused, so repeating a search is instant
@@ -164,7 +163,7 @@ def search_youtube_page(query):
     return live_out, [r for r in videos if not r["live"]]
 
 
-def start_ffmpeg(src, headers="", live=False, realtime=False):
+def start_ffmpeg(src, headers="", live=False, realtime=False, start=0.0):
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin"]
     if headers and src.startswith("http"):
         cmd += ["-headers", headers]
@@ -227,6 +226,7 @@ class Hub:
     def __init__(self):
         self.lock = threading.Lock()
         self.clients = []
+        self.seen_client = False  # a page has connected at least once
         self.lines = OrderedDict()
         self.meta = None
         self.status = {"type": "status", "text": "starting"}
@@ -257,6 +257,7 @@ class Hub:
         q = queue.Queue()
         with self.lock:
             self.clients.append(q)
+            self.seen_client = True
             for e in [self.status, self.meta, *self.lines.values()]:
                 if e:
                     q.put(e)
@@ -266,6 +267,10 @@ class Hub:
         with self.lock:
             if q in self.clients:
                 self.clients.remove(q)
+
+
+# A reload reconnects the subtitle page in well under a second; a closed tab never does.
+PAGE_GONE_GRACE = 8
 
 
 # ---------------------------------------------------------------- Soniox key
@@ -334,13 +339,13 @@ def make_handler(hub, config, start, set_playing):
                 try:
                     while True:
                         try:
-                            ev = q.get(timeout=15)
+                            ev = q.get(timeout=5)
                             self.wfile.write(f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode())
                         except queue.Empty:
-                            self.wfile.write(b": ping\n\n")
+                            self.wfile.write(b": ping\n\n")  # also notices a closed tab soon
                         self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
+                except OSError:
+                    pass  # page closed, refreshed, or the network dropped (Windows: WinError 10053)
                 finally:
                     hub.unsubscribe(q)
             else:
@@ -438,6 +443,36 @@ def main():
         if pb:
             pb.set_playing(on)
 
+    def stop_stream():
+        """The subtitle page is gone: stop the engine so Soniox stops charging."""
+        with session_lock:
+            stop = session["stop"]
+            if not stop:
+                return
+            session["stop"] = None
+            session["playback"] = None
+        stop.set()  # ends ffmpeg and the engine for this stream
+        log("Subtitle page closed; stopping the stream.")
+        hub.publish({"type": "status", "text": "page closed \u2014 paste a link to start again"})
+
+    def watch_page():
+        """Stop a stream when no subtitle page has been connected for a while.
+
+        A reload briefly drops the Server-Sent Events connection and then makes a new
+        one, so stopping waits out PAGE_GONE_GRACE; closing the tab never reconnects."""
+        gone_since = None
+        while True:
+            time.sleep(1)
+            with hub.lock:
+                watching, seen = bool(hub.clients), hub.seen_client
+            if watching or not seen:  # no page ever opened (e.g. --no-browser): leave it alone
+                gone_since = None
+                continue
+            gone_since = gone_since or time.time()
+            if time.time() - gone_since >= PAGE_GONE_GRACE:
+                gone_since = None
+                stop_stream()
+
     def run_stream(url, stop):
         publish = lambda e: stop.is_set() or hub.publish(e)  # a replaced stream goes quiet
         status = lambda text: publish({"type": "status", "text": text})
@@ -501,6 +536,7 @@ def main():
     server = ThreadingHTTPServer((args.host, args.port), make_handler(hub, config, start, set_playing))
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=watch_page, daemon=True).start()
     page = f"http://127.0.0.1:{args.port}/"
     log(f"Subtitle page: {page}")
     if args.host not in ("127.0.0.1", "localhost"):
