@@ -27,7 +27,7 @@ Speech recognition and translation use **Soniox** (about $0.18 per hour of audio
 python3 live_subs.py "https://www.youtube.com/watch?v=VIDEO_ID"
 ```
 
-Or run `python3 live_subs.py` with no link and paste one into the box at the top of the page. Pasting a new link there at any time switches to that stream.
+Or run `python3 live_subs.py` with no link and use the box at the top of the page: paste a link, or type words to search YouTube and pick a result. Pasting a new link or choosing another result at any time switches to that stream. Search uses yt-dlp, so it needs no YouTube API key; it also uses YouTube's “Live now” filter, so a channel's current stream is listed at the top.
 
 A page opens at http://127.0.0.1:8765 with the video, subtitles on top and a transcript on the right. Text appears while the person is still speaking (faded) and firms up as Soniox becomes sure. Press Ctrl+C in the terminal to stop.
 
@@ -56,7 +56,7 @@ It also works on normal videos and local files, played at real speed: `python3 l
 
 ## Offline models
 
-The Whisper engine downloads its model the first time you use it and keeps it in the `models` folder inside this project, one folder per model. Later runs use that copy and download nothing. If a download is cut off, the next run continues where it stopped.
+The models are OpenAI's Whisper weights converted to ONNX by the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) project, and are downloaded from its [asr-models release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models). The Whisper engine downloads its model the first time you use it and keeps it in the `models` folder inside this project, one folder per model. Later runs use that copy and download nothing. If a download is cut off, the next run continues where it stopped.
 
 | `--model` | Download | Notes |
 |---|---|---|
