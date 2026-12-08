@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "pulsing-dot",
+        "value": "*",
+        "files": [
+          "static/index.html"
+        ],
+        "createdAt": "2026-12-08T16:00:55.770Z",
+        "reason": "user confirmed: chose 'Neutral + dot' (listening pill with a small pulsing dot) in the critique questions; dot shows only while audio is streaming to Soniox and billing"
+      }
+    ]
+  }
+}

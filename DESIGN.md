@@ -166,6 +166,8 @@ Warm paper neutrals with one red accent and a fixed trio of subtitle colors.
 
 **Font:** system-ui stack (system-ui, -apple-system, Segoe UI, Hiragino Sans, Noto Sans JP, sans-serif). No web fonts.
 
+**Japanese:** every Japanese node carries `lang="ja"` (subtitle lines, the 日本語 label, and titles that contain kana), and `:lang(ja)` switches to the OS Japanese faces (Hiragino Sans, Yu Gothic UI, Meiryo, Noto Sans JP). Without it, Windows draws kanji with Chinese glyph forms. Japanese lines break between phrases (`word-break: auto-phrase`, `line-break: strict`). On the stage, the box sets `font-size: var(--fs)` and each line is sized in em, so the Size slider and the 0.8x older line both scale everything together.
+
 **Character:** Invisible and native. Japanese glyph rendering comes from the OS, which is what learners already read.
 
 ### Hierarchy
@@ -177,7 +179,7 @@ Warm paper neutrals with one red accent and a fixed trio of subtitle colors.
 - **Title** (650, 16px): the app name only.
 - **Body** (400, 15px, 1.5): base text. Transcript Japanese is 17px at line-height 2.
 - **Body small** (400, 14px): first-run guidance and the embed hint (13px). Helper lines under controls (12px, Muted) explain jargon such as Sync.
-- **Pill** (400, 12px): status pills; the engine and delay pills drop to 11px.
+- **Pill** (400, 12px, tabular numerals): status, engine/cost and delay-warning pills all share one size.
 - **Label** (400, 13px): buttons, inputs, controls.
 - **Caption** (600, 11px, 0.08em, uppercase): search result section headers; result metadata (11px, regular).
 
@@ -186,7 +188,7 @@ Warm paper neutrals with one red accent and a fixed trio of subtitle colors.
 
 ## Layout
 
-A header bar over a two-column main: the video stage (fluid, 16:9) and a fixed 400px side panel with controls above and the transcript below, with 16px gutters and padding. Under 900px it stacks to one column. The header wraps freely; the search form takes the flexible middle. Subtitles sit on the stage 6% from the bottom, centered, up to 1100px wide. Pop-out mode (`?mode=overlay`) hides everything but the subtitles, centered on black.
+A header bar over a two-column main: the video stage (fluid, 16:9) and a fixed 400px side panel with controls above and the transcript below, with 16px gutters and padding. Under 900px it stacks to one column. The header wraps freely; the search form takes the flexible middle. Subtitles sit on the stage max(6%, 56px) from the bottom (clear of YouTube's control bar), centered, up to 1100px wide. Before video or lines arrive, the stage shows either the first-run sample or a centered "Finding the stream…" state. Full screen is the stage's own (the Full screen button in the panel), so the subtitles come along; YouTube's fullscreen button is turned off. Pop-out mode (`?mode=overlay`) hides everything but the subtitles, centered on black.
 
 Spacing is small and tight (6, 8, 10, 16px). Controls are compact, not touch-sized; this is a desktop tool.
 
@@ -207,9 +209,13 @@ Small, quiet radii: 4px thumbnails, 6px buttons, inputs and subtitle boxes, 9px 
 - **Shape:** 6px radius, 3px 10px padding, 13px text.
 - **Default:** transparent, 1px Hairline border, Ink text.
 - **Hover:** border turns Signal Red. No fill change.
+- **Stop:** the one emphasized button: 600 weight, Ink border, a small square icon. It sits right after the status pill and only shows while a stream runs. Never a red fill.
 
 ### Pills (status)
-- Fully rounded, 12px text, Hairline border, Muted text. **LIVE** is filled Live Red with white text; **ok** is Signal Red outline; **error** is filled Error Red.
+- Fully rounded, 12px text, Hairline border, Muted text. **LIVE** is filled Live Red with white text; **ok** (Listening) is a neutral Hairline pill in Ink with a small breathing dot (still under reduced motion), so red never means both success and failure; **error** is filled Error Red.
+- Status labels are short and sentence case (Ready, Finding stream…, Listening, Stopped, Ended, Error); the next step goes in the title slot, not the pill.
+- The engine pill carries the cost: "Soniox · about $0.18/h" when idle, "Soniox · 12:34 · ~$0.04" while listening.
+- The delay pill (Ink outline) appears only when subtitles run more than 5s behind; the normal delay is told under the Sync slider.
 
 ### Search input and results
 - Input: Paper fill, 1px Hairline border, 6px radius; focus draws a 2px Signal Red outline inset.
@@ -218,8 +224,12 @@ Small, quiet radii: 4px thumbnails, 6px buttons, inputs and subtitle boxes, 9px 
 ### Controls
 - Checkboxes and sliders in the neutral Ink accent (not red) for Japanese, Furigana, Romaji, English; range sliders for Size and Sync; both sit in muted 13px text.
 
+### Self-testing (peek)
+- J / F / R / E toggle the Japanese, Furigana, Romaji and English layers (not while typing). Holding Space peeks at every hidden layer; clicking or pressing Enter on a transcript line keeps that line's hidden layers showing (faint 4% tint). Keys are shown as `kbd` chips in a helper line under the toggles.
+- Search box: focused and empty, it lists the last five streams that opened ("Recent").
+
 ### Subtitle box (signature)
-- Scrim background, 6px radius, centered; stacked Japanese (with ruby), romaji, English. Interim text is 65% opacity; superseded lines drop to .55 opacity at 0.8x size.
+- Scrim background, 6px radius, centered; stacked Japanese (with ruby), romaji, English. Interim text is 80% opacity on the stage (the newest line is usually still interim, so it must stay readable) and 65% in the transcript; superseded lines drop to .55 opacity at 0.8x size.
 
 ### Transcript item
 - Hairline-separated rows; Japanese 17px, romaji in Romaji Text blue, English in Muted, timestamp meta at 11px with tabular numerals; pending rows get a 6% tint.
