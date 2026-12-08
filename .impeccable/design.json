@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-08T00:00:00Z",
+  "title": "Design System: yt-live-subs",
+  "extensions": {
+    "colorMeta": {
+      "signal-red": { "role": "primary", "displayName": "Signal Red", "canonical": "#ff0000", "tonalRamp": ["#330000","#590000","#800000","#a60000","#cc0000","#ff0000","#ff6666","#ffcccc"] },
+      "paper": { "role": "neutral", "displayName": "Paper", "canonical": "#f6f5f2", "tonalRamp": ["#1a1a18","#3a3a36","#5c5c56","#807f78","#a4a39c","#c8c7c1","#e3e2de","#f6f5f2"] },
+      "sub-ja": { "role": "secondary", "displayName": "Sub Japanese", "canonical": "#ffe9a8", "tonalRamp": ["#3d3210","#665218","#8f7320","#b89428","#d9b34a","#ffd96e","#ffe9a8","#fff6d9"] },
+      "sub-romaji": { "role": "tertiary", "displayName": "Sub Romaji", "canonical": "#b9d7ff", "tonalRamp": ["#10233d","#183a66","#20508f","#3b72bd","#6a9ee0","#93bdf5","#b9d7ff","#e0eeff"] }
+    },
+    "typographyMeta": {
+      "body": { "displayName": "Body", "purpose": "Base UI text." },
+      "subtitle-en": { "displayName": "Subtitle English", "purpose": "Main on-video line; scales with the Size slider." }
+    },
+    "shadows": [
+      { "name": "floating-dropdown", "value": "0 12px 32px rgba(0,0,0,.22)", "purpose": "Search results dropdown only." }
+    ],
+    "motion": [
+      { "name": "subtitle-fade", "value": ".4s opacity", "purpose": "Superseded subtitle boxes fade to .55." }
+    ],
+    "breakpoints": [
+      { "name": "stack", "value": "900px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Button", "kind": "button", "refersTo": "button",
+      "description": "Transparent hairline button; border turns red on hover.",
+      "html": "<button class=\"ds-btn\">Save transcript</button>",
+      "css": ".ds-btn{font:13px system-ui,sans-serif;padding:3px 10px;border-radius:6px;border:1px solid #e3e2de;background:transparent;color:#1d1d1f;cursor:pointer}.ds-btn:hover{border-color:#ff0000}.ds-btn:focus-visible{outline:2px solid #ff0000;outline-offset:2px}"
+    },
+    {
+      "name": "Search Input", "kind": "input", "refersTo": "input-search",
+      "description": "Paste a link or search YouTube.",
+      "html": "<input class=\"ds-input\" type=\"text\" placeholder=\"Paste a YouTube link or search YouTube\">",
+      "css": ".ds-input{font:13px system-ui,sans-serif;padding:3px 9px;border-radius:6px;border:1px solid #e3e2de;background:#f6f5f2;color:#1d1d1f;width:280px}.ds-input:focus{outline:2px solid #ff0000;outline-offset:-1px}"
+    },
+    {
+      "name": "Live Pill", "kind": "chip", "refersTo": "pill-live",
+      "description": "Marks a live stream.",
+      "html": "<span class=\"ds-pill\">LIVE</span>",
+      "css": ".ds-pill{font:12px system-ui,sans-serif;padding:2px 9px;border-radius:99px;color:#fff;background:#dc2626;border:1px solid #dc2626}"
+    },
+    {
+      "name": "Subtitle Box", "kind": "custom", "refersTo": "subtitle-box",
+      "description": "On-video subtitle with furigana, romaji and English.",
+      "html": "<div class=\"ds-sub\"><div class=\"ds-ja\"><ruby>日本語<rt>にほんご</rt></ruby></div><div class=\"ds-rom\">nihongo</div><div class=\"ds-en\">Japanese</div></div>",
+      "css": ".ds-sub{background:rgba(0,0,0,.72);padding:.25em .7em .35em;border-radius:6px;text-align:center;font-family:system-ui,sans-serif}.ds-ja{color:#ffe9a8;font-size:23px;line-height:1.9}.ds-ja rt{font-size:.5em;color:#fff;opacity:.9}.ds-rom{color:#b9d7ff;font-size:15px}.ds-en{color:#fff;font-size:24px;font-weight:600;line-height:1.3}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Study Lamp",
+    "overview": "A quiet, neutral study tool. The interface is system-font chrome in warm paper or near-black, held in place by 1px hairlines, so the video and the subtitles carry all the color and attention.",
+    "keyCharacteristics": ["Flat by default: borders, not shadows, separate surfaces.", "Subtitle colors are a code: yellow = Japanese, white = English, blue = romaji.", "Follows the OS light or dark setting; the stage and subtitles are always dark.", "System fonts only, with Japanese fallbacks.", "Uncertain (interim) text is faded; firm text is solid."],
+    "rules": [
+      { "name": "The Red Is Rare Rule", "body": "Signal Red appears only for focus, live state, hover affirmation, and transcript romaji.", "section": "colors" },
+      { "name": "The Fixed Trio Rule", "body": "The three subtitle colors do not change with the theme and are never reused for chrome.", "section": "colors" },
+      { "name": "The Ruby Room Rule", "body": "Japanese lines keep a line-height of at least 1.9 so furigana never collides with the line above.", "section": "typography" },
+      { "name": "The Flat-By-Default Rule", "body": "No shadow on any resting surface. A shadow means \"this floats above the page\".", "section": "elevation" }
+    ],
+    "dos": ["Do keep chrome neutral and let subtitle colors carry the meaning.", "Do separate surfaces with 1px hairlines; reserve shadow for the floating dropdown.", "Do keep Japanese line-height at 1.9 or more so furigana has room.", "Do show uncertain text faded and firm text solid.", "Do support both light and dark through prefers-color-scheme; the stage and subtitles stay dark in both."],
+    "donts": ["Don't use Signal Red for large fills or primary buttons.", "Don't reuse yellow, white or pale blue from the subtitle trio for UI chrome.", "Don't add web fonts; the system stack is deliberate.", "Don't put anything over the video other than the subtitles.", "Don't make controls touch-sized; the layout assumes a desktop pointer."]
+  }
+}

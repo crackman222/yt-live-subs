@@ -298,7 +298,7 @@ def soniox_key(args):
 
 # ---------------------------------------------------------------- web page
 
-def make_handler(hub, config, start, set_playing):
+def make_handler(hub, config, start, set_playing, stop_stream):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -353,7 +353,7 @@ def make_handler(hub, config, start, set_playing):
 
         def do_POST(self):
             path = urlparse(self.path).path
-            if path not in ("/start", "/playing"):
+            if path not in ("/start", "/playing", "/stop"):
                 return self._send(b"not found", "text/plain", 404)
             # Only our own page may start a stream: other sites can't send JSON here without
             # a CORS preflight (which we never answer), and their Origin won't match.
@@ -367,6 +367,9 @@ def make_handler(hub, config, start, set_playing):
                 body = None
             if not isinstance(body, dict):
                 return self._send(b"bad request", "text/plain", 400)
+            if path == "/stop":
+                stop_stream("stopped \u2014 paste a link to start again")
+                return self._send(b"{}", "application/json")
             if path == "/playing":
                 set_playing(bool(body.get("playing")))
                 return self._send(b"{}", "application/json")
@@ -443,8 +446,8 @@ def main():
         if pb:
             pb.set_playing(on)
 
-    def stop_stream():
-        """The subtitle page is gone: stop the engine so Soniox stops charging."""
+    def stop_stream(text="page closed \u2014 paste a link to start again"):
+        """The page is gone or the user pressed Stop: stop the engine so Soniox stops charging."""
         with session_lock:
             stop = session["stop"]
             if not stop:
@@ -452,8 +455,8 @@ def main():
             session["stop"] = None
             session["playback"] = None
         stop.set()  # ends ffmpeg and the engine for this stream
-        log("Subtitle page closed; stopping the stream.")
-        hub.publish({"type": "status", "text": "page closed \u2014 paste a link to start again"})
+        log("Stopping the stream.")
+        hub.publish({"type": "status", "text": text})
 
     def watch_page():
         """Stop a stream when no subtitle page has been connected for a while.
@@ -533,7 +536,7 @@ def main():
         log("Done. Paste another link on the page, or press Ctrl+C to quit.")
 
     config = {"engine": args.engine, "english_only": args.engine == "whisper" and args.english_only}
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(hub, config, start, set_playing))
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(hub, config, start, set_playing, stop_stream))
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=watch_page, daemon=True).start()

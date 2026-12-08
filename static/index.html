@@ -7,19 +7,25 @@
 <style>
   :root {
     --bg: #f6f5f2; --panel: #ffffff; --text: #1d1d1f; --muted: #6b6b70; --line: #e3e2de;
-    --accent: #ff0000; --sub-bg: rgba(0,0,0,.72); --sub-ja: #ffe9a8; --sub-en: #ffffff; --sub-rom: #b9d7ff;
+    --accent: #ff0000; --accent-text: #c20000; --err-text: #b91c1c; --rom-text: #35598f; --sub-bg: rgba(0,0,0,.72); --sub-ja: #ffe9a8; --sub-en: #ffffff; --sub-rom: #b9d7ff;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #141416; --panel: #1d1d20; --text: #ececee; --muted: #9a9aa2; --line: #2e2e33; --accent: #ff0000; }
+    :root { --bg: #141416; --panel: #1d1d20; --text: #ececee; --muted: #9a9aa2; --line: #2e2e33; --accent: #ff0000; --accent-text: #ff6b6b; --err-text: #ff8a8a; --rom-text: #9fc3f0; }
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { margin: 0; background: var(--bg); color: var(--text);
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--text);
          font: 15px/1.5 system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif; }
   header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 16px;
            border-bottom: 1px solid var(--line); background: var(--panel); }
   header h1 { font-size: 16px; margin: 0; font-weight: 650; }
-  #title { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 200px; min-width: 0; }
+  .now { display: flex; align-items: center; gap: 10px; flex: 1 1 280px; min-width: 0; }
+  #title { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0; }
+  #title.bad { color: var(--err-text); }
+  .controls .hint-line { margin: 0; width: 100%; font-size: 12px; color: var(--muted); }
+  button:disabled { opacity: .45; cursor: default; }
+  button:disabled:hover { border-color: var(--line); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   #open { display: flex; gap: 6px; flex: 1 1 320px; position: relative; }
   #open input { flex: 1; min-width: 0; font: inherit; font-size: 13px; padding: 3px 9px; border-radius: 6px;
                 border: 1px solid var(--line); background: var(--bg); color: var(--text); }
@@ -31,7 +37,7 @@
   #results .section { position: sticky; top: 0; z-index: 1; padding: 6px 12px 5px; background: var(--bg);
                       color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .08em;
                       text-transform: uppercase; border-bottom: 1px solid var(--line); }
-  #results .section.live { color: var(--accent); }
+  #results .section.live { color: var(--accent-text); }
   .res { display: flex; gap: 10px; align-items: center; width: 100%; padding: 8px 10px; text-align: left;
          border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; }
   .res:last-child { border-bottom: 0; }
@@ -45,13 +51,21 @@
                    overflow: hidden; text-overflow: ellipsis; }
   .pill { font-size: 12px; padding: 2px 9px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
   .pill.live { color: #fff; background: #dc2626; border-color: #dc2626; }
-  .pill.ok { color: var(--accent); border-color: var(--accent); }
+  #engine, #lag { font-size: 11px; border-color: transparent; }
+  .pill.ok { color: var(--accent-text); border-color: var(--accent-text); }
   .pill.err { color: #fff; background: #b91c1c; border-color: #b91c1c; }
-  main { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 16px; padding: 16px; height: calc(100vh - 56px); }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; height: auto; } }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 16px; padding: 16px; flex: 1; min-height: 0; }
+  @media (max-width: 900px) { body { height: auto; } main { grid-template-columns: 1fr; flex: none; } }
   .stage { position: relative; background: #000; border-radius: 10px; overflow: hidden; aspect-ratio: 16/9; align-self: start; }
   .stage iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
-  .stage .empty { position: absolute; inset: 0; display: grid; place-items: center; color: #aaa; text-align: center; padding: 24px; }
+  .stage .empty { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 14px; color: #aaa; text-align: center; padding: 24px; }
+  .stage .empty h2 { margin: 0; font-size: 20px; font-weight: 650; color: #fff; }
+  .stage .empty p { margin: 0; max-width: 46ch; font-size: 14px; }
+  @media (max-width: 900px) { .stage .empty h2, .stage .empty p:last-child { display: none; } .stage .empty { gap: 8px; } }
+  .subs.sample { position: static; transform: none; width: auto; margin-top: 4px; }
+  .stage .hint { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); max-width: 92%; padding: 4px 10px;
+                 border-radius: 6px; background: var(--sub-bg); color: #fff; font-size: 13px; text-align: center; pointer-events: none; }
+  #log:empty::before { content: "Lines appear here as they are spoken."; display: block; padding: 12px; color: var(--muted); font-size: 13px; }
   .subs { position: absolute; left: 50%; bottom: 6%; transform: translateX(-50%); width: min(94%, 1100px);
           display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; }
   .subs .box { background: var(--sub-bg); padding: .25em .7em .35em; border-radius: 6px; text-align: center; transition: opacity .4s; }
@@ -59,31 +73,33 @@
   .subs .ja { color: var(--sub-ja); font-size: calc(var(--fs, 24px) * .95); line-height: 1.9; }
   .subs .rom { color: var(--sub-rom); font-size: calc(var(--fs, 24px) * .62); }
   .subs .en { color: var(--sub-en); font-size: var(--fs, 24px); font-weight: 600; line-height: 1.3; }
-  .subs .ja rt { font-size: .5em; color: #fff; opacity: .9; }
+  .subs .ja rt { font-size: max(.5em, 10px); color: #fff; opacity: .9; }
   .partial { opacity: .65; }
   .side { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
   .controls { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 10px 12px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); }
   .controls label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
-  .controls input { accent-color: var(--accent); }
+  .controls input { accent-color: var(--text); }
   .controls input[type=range] { width: 80px; }
   .controls .row { display: flex; flex-wrap: wrap; gap: 8px 14px; width: 100%; }
+  .controls .row.main { color: var(--text); font-size: 14px; }
+  .controls .row.more { padding-top: 8px; border-top: 1px solid var(--line); }
   button { font: inherit; font-size: 13px; padding: 3px 10px; border-radius: 6px; border: 1px solid var(--line);
            background: transparent; color: var(--text); cursor: pointer; }
   button:hover { border-color: var(--accent); }
   #log { overflow-y: auto; flex: 1; padding: 4px 0; min-height: 240px; }
   .item { padding: 8px 12px; border-bottom: 1px solid var(--line); }
   .item .ja { font-size: 17px; line-height: 2; }
-  .item .ja rt { font-size: .55em; color: var(--muted); }
-  .item .rom { font-size: 13px; color: var(--accent); }
+  .item .ja rt { font-size: .65em; color: var(--text); }
+  .item .rom { font-size: 13px; color: var(--rom-text); }
   .item .en { color: var(--muted); }
-  .item .meta { font-size: 11px; color: var(--muted); opacity: .8; font-variant-numeric: tabular-nums; }
-  .item.pending { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+  .item .meta { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .item.pending { background: color-mix(in srgb, var(--text) 6%, transparent); }
   .hide-ja .ja, .hide-en .en, .hide-rom .rom { display: none; }
   .hide-furi rt { display: none; }
   /* Pop-out mode: subtitles only, for putting next to the real YouTube tab */
   body.overlay { background: #000; }
   body.overlay header, body.overlay .side { display: none; }
-  body.overlay main { display: block; padding: 0; height: 100vh; }
+  body.overlay main { display: block; padding: 0; height: 100vh; flex: none; }
   body.overlay .stage { aspect-ratio: auto; height: 100vh; border-radius: 0; }
   body.overlay .stage iframe, body.overlay .stage .empty { display: none; }
   body.overlay .subs { bottom: 50%; transform: translate(-50%, 50%); }
@@ -93,37 +109,49 @@
 <header>
   <h1>Live Subtitles</h1>
   <form id="open">
-    <input id="url" type="text" placeholder="Paste a YouTube link or search YouTube" aria-label="YouTube link or search" autocomplete="off" required>
+    <input id="url" type="text" placeholder="Paste a YouTube link or search YouTube" aria-label="YouTube link or search" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="results" aria-expanded="false" required>
     <button>Start</button>
-    <div id="results" hidden></div>
+    <div id="results" role="listbox" aria-label="Search results" hidden></div>
   </form>
-  <span id="title">Connecting…</span>
-  <span id="live" class="pill live" hidden>LIVE</span>
-  <span id="engine" class="pill" hidden></span>
-  <span id="status" class="pill">starting</span>
-  <span id="lag" class="pill" title="Seconds between the end of a sentence and its finished subtitle">delay –</span>
+  <div class="now">
+    <span id="title"></span>
+    <span id="live" class="pill live" hidden>LIVE</span>
+    <span id="engine" class="pill" hidden></span>
+    <span id="status" class="pill" role="status" aria-live="polite">starting</span>
+    <span id="lag" class="pill" title="Seconds between the end of a sentence and its finished subtitle" hidden>delay –</span>
+    <button type="button" id="stop" hidden title="Stop listening">Stop</button>
+  </div>
 </header>
 <main>
   <div class="stage" id="stage">
-    <div class="empty" id="empty">Paste a YouTube link above and press Start.<br>If the video can't be embedded, open it on YouTube and use “Pop out subtitles”.</div>
+    <div class="empty" id="empty"><h2>Follow a Japanese stream</h2>
+      <p>Paste a YouTube link or search by name above. Subtitles will look like this:</p>
+      <div class="subs sample" aria-hidden="true"><div class="box">
+        <div class="ja"><ruby>今日<rt>きょう</rt></ruby>は いい<ruby>天気<rt>てんき</rt></ruby>ですね</div>
+        <div class="rom">kyō wa ii tenki desu ne</div>
+        <div class="en">Nice weather today, isn't it?</div>
+      </div></div>
+      <p>Switch each layer on or off in the panel on the right.</p></div>
+    <div class="hint" id="embedHint" hidden>This video can't be embedded. Open it on YouTube and use “Pop out subtitles”.</div>
     <div class="subs" id="subs"></div>
   </div>
   <aside class="side">
     <div class="controls">
-      <div class="row">
+      <div class="row main">
         <label><input type="checkbox" id="showJa" checked> 日本語</label>
         <label><input type="checkbox" id="showFuri" checked> Furigana</label>
         <label><input type="checkbox" id="showRom"> Romaji</label>
         <label><input type="checkbox" id="showEn" checked> English</label>
       </div>
-      <div class="row">
+      <div class="row main">
         <label>Size <input type="range" id="size" min="14" max="44" value="24"></label>
-        <label title="Hold subtitles back so they line up with the video">Sync +<span id="holdVal">0</span>s
+        <label title="If subtitles appear before the speech in the video, hold them back by this many seconds">Sync +<span id="holdVal">0</span>s
           <input type="range" id="hold" min="0" max="15" step="0.5" value="0"></label>
+        <p class="hint-line">Sync holds subtitles back when they appear before the speech.</p>
       </div>
-      <div class="row">
+      <div class="row more">
         <button id="popout">Pop out subtitles</button>
-        <button id="save">Save transcript</button>
+        <button id="save" disabled>Save transcript</button>
       </div>
     </div>
     <div id="log"></div>
@@ -131,6 +159,7 @@
 </main>
 <script>
 const $ = id => document.getElementById(id);
+const setTitle = (text, bad) => { $('title').textContent = text; $('title').classList.toggle('bad', !!bad); };
 const store = {
   get(k, d) { try { const v = localStorage.getItem('yls.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem('yls.' + k, JSON.stringify(v)); } catch {} },
@@ -164,7 +193,7 @@ function watchPlayer() {
                                                           body: JSON.stringify({ playing }) }).catch(() => {});
   const player = new YT.Player(frame, { events: {
     onReady: () => report(player.getPlayerState() === S.PLAYING),
-    onError: () => report(true),  // can't be embedded: don't hold the audio for a player that won't play
+    onError: () => { $('embedHint').hidden = false; report(true); },  // can't be embedded: don't hold the audio for a player that won't play
     onStateChange: e => {
       if (e.data === S.ENDED && isLive) setTimeout(() => player.loadVideoById(videoId), 1500);
       if (e.data === S.PLAYING) report(true);
@@ -212,7 +241,8 @@ function renderRow(ev) {
   el.className = 'item' + (ev.final ? '' : ' pending');
   el.replaceChildren(textNode('meta', fmt(ev.stream_time) + (ev.delay != null ? ` · ${ev.delay}s delay` : '')), ...lineNodes(ev));
   if (atBottom) log.scrollTop = log.scrollHeight;
-  if (ev.delay != null) $('lag').textContent = `delay ${ev.delay}s`;
+  if (ev.delay != null) { $('lag').textContent = `delay ${ev.delay}s`; $('lag').hidden = false; }
+  $('save').disabled = false;
 }
 
 // The overlay shows the two newest lines; the older one fades. Redrawn on a timer so "Sync" can hold lines back.
@@ -240,8 +270,12 @@ function handle(ev) {
   if (ev.type === 'status') {
     $('status').textContent = ev.text;
     $('status').className = 'pill' + (ev.text === 'listening' ? ' ok' : ev.text.startsWith('error') ? ' err' : '');
+    $('stop').hidden = /^(error|stopped|page closed|stream ended|waiting|starting)/.test(ev.text);
+    if (ev.text.startsWith('error')) setTitle(/stream/.test(ev.text)
+      ? "Couldn't open that link. Check it, then paste it again." : 'Something went wrong. Try again, or restart the app.', true);
+    else if (/^(waiting|stopped|page closed)/.test(ev.text)) setTitle('');
   } else if (ev.type === 'meta') {
-    $('title').textContent = ev.title || '';
+    setTitle(ev.title || '');
     $('live').hidden = !ev.live;
     isLive = !!ev.live;
     embed(ev.video_id);
@@ -250,7 +284,7 @@ function handle(ev) {
     $('log').replaceChildren(); $('subs').replaceChildren(); lastOverlay = '';
     if (frame) frame.remove();
     frame = null; embedded = false; videoId = null; isLive = false;
-    $('empty').hidden = false; $('title').textContent = ''; $('live').hidden = true; $('lag').textContent = 'delay –';
+    $('empty').hidden = false; $('embedHint').hidden = true; setTitle(''); $('live').hidden = true; $('lag').textContent = 'delay –'; $('lag').hidden = true; $('save').disabled = true; $('stop').hidden = true;
   } else if (ev.type === 'line') {
     ev.updated = Date.now();
     if (!embedded) $('empty').hidden = true;
@@ -260,7 +294,10 @@ function handle(ev) {
 }
 
 fetch('/config').then(r => r.json()).then(c => {
-  $('engine').textContent = c.engine === 'soniox' ? 'Soniox' : 'Whisper (offline)';
+  $('engine').textContent = c.engine === 'soniox' ? 'Soniox (cloud, paid)' : 'Whisper (offline, free)';
+  if (c.engine === 'soniox') $('stop').title = 'Stop listening so the stream stops being billed';
+  else $('stop').title = 'Stop listening';
+  $('engine').title = c.engine === 'soniox' ? 'Cloud engine: billed per hour of audio' : 'Runs on this computer: free, slower';
   $('engine').hidden = false;
   if (c.english_only) { $('showJa').checked = false; $('showJa').disabled = true; applyPrefs(); }
 }).catch(() => {});
@@ -301,7 +338,7 @@ window.addEventListener('storage', e => {
 // searches YouTube (through the local server, so no API key) and shows a result list.
 const results = $('results');
 const note = text => { const d = document.createElement('div'); d.className = 'note'; d.textContent = text; return d; };
-function closeResults() { results.hidden = true; results.replaceChildren(); }
+function closeResults() { results.hidden = true; results.replaceChildren(); $('url').setAttribute('aria-expanded', 'false'); }
 
 function looksLikeUrl(v) {
   return /^(https?:\/\/|www\.|youtu\.be\/|m\.youtube\.com\/|youtube\.com\/)/i.test(v)
@@ -312,17 +349,21 @@ function looksLikeUrl(v) {
 }
 
 function start(value, label) {
-  $('title').textContent = label || 'Starting…';
+  setTitle(label || 'Starting…');
   return fetch('/start', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                            body: JSON.stringify({ url: value }) })
     .then(r => { if (!r.ok) throw r; })
-    .catch(() => { $('status').textContent = "error: couldn't start"; $('status').className = 'pill err'; });
+    .catch(r => {
+      $('status').textContent = "error: couldn't start"; $('status').className = 'pill err';
+      setTitle(r && r.status ? "The app didn't accept that link. Try another." : 'Lost contact with the app. Restart it and reload this page.', true);
+    });
 }
 
 function resultButton(v) {
   const b = document.createElement('button');
   b.type = 'button';
   b.className = 'res';
+  b.setAttribute('role', 'option');
   b.title = v.title;
   const img = document.createElement('img');
   img.src = v.thumbnail; img.alt = ''; img.loading = 'lazy';
@@ -357,6 +398,7 @@ let searchSeq = 0;
 async function search(q) {
   const seq = ++searchSeq;
   results.hidden = false;
+  $('url').setAttribute('aria-expanded', 'true');
   results.replaceChildren(note('Searching YouTube…'));
   try {
     const r = await fetch('/search?q=' + encodeURIComponent(q));
@@ -384,8 +426,20 @@ $('open').onsubmit = e => {
 document.addEventListener('click', e => {
   if (!results.hidden && !$('open').contains(e.target)) closeResults();
 });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeResults(); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !results.hidden) { closeResults(); $('url').focus(); return; }
+  // Arrow keys walk the result list: from the box into it, then up and down.
+  if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || results.hidden) return;
+  const items = [...results.querySelectorAll('.res')];
+  if (!items.length) return;
+  const i = items.indexOf(document.activeElement);
+  if (i < 0 && document.activeElement !== $('url')) return;
+  e.preventDefault();
+  if (e.key === 'ArrowDown') items[i + 1 < items.length ? i + 1 : 0].focus();
+  else if (i > 0) items[i - 1].focus(); else $('url').focus();
+});
 
+$('stop').onclick = () => fetch('/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
 $('popout').onclick = () => window.open('/?mode=overlay', 'subs', 'width=1000,height=300');
 $('save').onclick = () => {
   const text = [...lines.values()].map(l =>
