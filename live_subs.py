@@ -404,6 +404,8 @@ def main():
     g.add_argument("--soniox-url", default=None, help=argparse.SUPPRESS)
     g = p.add_argument_group("Whisper (offline)")
     g.add_argument("--model", default="small", choices=["tiny", "base", "small", "medium", "large-v1", "large-v2", "large-v3", "turbo"])
+    g.add_argument("--model-dir", help="Whisper model folder, faster-whisper (model.bin) or an Optimum/Transformers.js ONNX export, "
+                   "e.g. Kotoba-Whisper (Japanese only, no English line); overrides --model")
     g.add_argument("--english-only", action="store_true", help="skip the Japanese line (about 2x faster)")
     g.add_argument("--threads", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     g.add_argument("--max-segment", type=float, default=8.0, help="longest speech chunk in seconds")

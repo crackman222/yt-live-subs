@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Live Subtitles</title>
 <style>
-  :root {
+  :root { color-scheme: light dark;  /* native scrollbars and controls follow the theme */
     --bg: #f6f5f2; --panel: #ffffff; --text: #1d1d1f; --muted: #6b6b70; --line: #e3e2de;
     --accent: #ff0000; --accent-text: #c20000; --err-text: #b91c1c; --rom-text: #35598f; --sub-bg: rgba(0,0,0,.72); --sub-ja: #ffe9a8; --sub-en: #ffffff; --sub-rom: #b9d7ff;
   }
@@ -65,7 +65,7 @@
   #help { font-size: 13px; color: var(--muted); text-underline-offset: 3px; }
   #help:hover { color: var(--text); }
   #help:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
-  main { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 16px; padding: 16px; flex: 1; min-height: 0; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) clamp(300px, 30vw, 400px); gap: 16px; padding: 16px; flex: 1; min-height: 0; }
   @media (max-width: 900px) { body { height: auto; } main { grid-template-columns: 1fr; flex: none; } }
   .stage { position: relative; background: #000; border-radius: 10px; overflow: hidden; aspect-ratio: 16/9; align-self: start; }
   .stage iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
@@ -114,6 +114,16 @@
            background: transparent; color: var(--text); cursor: pointer; }
   button:hover { border-color: var(--accent); }
   #log { overflow-y: auto; flex: 1; padding: 4px 0; min-height: 240px; }
+  /* Laptop widths: a 16:9 stage leaves empty space under it, so the controls move there like a player bar
+     and the transcript takes the whole right column. */
+  @media (min-width: 901px) and (max-width: 1199px) and (max-aspect-ratio: 3/2) {
+    main { grid-template-rows: auto minmax(0, 1fr); }
+    .side { display: contents; }
+    .stage { grid-column: 1; grid-row: 1; }
+    .controls, #log { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+    .controls { grid-column: 1; grid-row: 2; align-self: start; }
+    #log { grid-column: 2; grid-row: 1 / span 2; min-height: 0; }
+  }
   .item { padding: 8px 12px; border-bottom: 1px solid var(--line); }
   .item .ja { font-size: 17px; line-height: 2; }
   .item .ja rt { font-size: .65em; color: var(--text); }
@@ -166,7 +176,7 @@
         <div class="en">Nice weather today, isn't it?</div>
       </div></div>
       <p id="costNote" hidden>Soniox bills about $0.18 per hour of audio while subtitles run. Stop, or close this tab, to end it.</p>
-      <p>Switch each layer on or off in the panel on the right.</p></div>
+      <p>Switch each layer on or off in the panel.</p></div>
     <div class="empty pending" id="pending" hidden><p class="what">Finding the stream…</p><p>This usually takes a few seconds.</p></div>
     <div class="hint" id="muteHint" hidden>The video starts muted. Unmute it in the player to hear the audio.</div>
     <div class="hint" id="embedHint" hidden>This video can't play here, but subtitles still run from its audio. They won't follow pause or seek on youtube.com; overlay mode does (see Help).</div>
@@ -384,7 +394,7 @@ function handle(ev) {
     if (frame) frame.remove();
     frame = null; embedded = false; videoId = null; isLive = false;
     showStage('pending', 'Finding the stream…'); $('embedHint').hidden = true; $('muteHint').hidden = true; setTitle(''); $('live').hidden = true; $('lag').hidden = true; $('lagNote').textContent = ''; $('save').disabled = true; $('stop').hidden = true;
-    streamTitle = ''; listenMs = 0; listenSince = 0; setListening(false);
+    streamTitle = ''; listenMs = 0; savedLines = 0; listenSince = 0; setListening(false);
   } else if (ev.type === 'line') {
     ev.updated = Date.now();
     if (!embedded) showStage(null);
@@ -405,13 +415,16 @@ const es = new EventSource('/events');
 es.onmessage = m => handle(JSON.parse(m.data));
 // A blip reconnects in under a second (the app replays status, title and lines). Longer means the app is gone.
 const LOST = 'Lost contact with the app. Is it still running in the terminal?';
-let lostTimer = null;
+let lostTimer = null, lost = false;
+// The pill must agree with the title: once contact is lost it says Offline, even as retries keep firing onerror.
+const offline = () => { $('status').textContent = 'Offline'; $('status').className = 'pill err'; };
 es.onerror = () => {
+  if (lost) return offline();
   $('status').textContent = 'Reconnecting…'; $('status').className = 'pill';
-  lostTimer = lostTimer || setTimeout(() => { setTitle(LOST, true); $('stop').hidden = true; setListening(false); }, 5000);
+  lostTimer = lostTimer || setTimeout(() => { lost = true; offline(); setTitle(LOST, true); $('stop').hidden = true; setListening(false); }, 5000);
 };
 es.onopen = () => {
-  clearTimeout(lostTimer); lostTimer = null;
+  clearTimeout(lostTimer); lostTimer = null; lost = false;
   if ($('title').textContent === LOST) setTitle(streamTitle);
 };
 
@@ -461,7 +474,11 @@ function looksLikeUrl(v) {
       || /\.(mp4|mkv|webm|mov|mp3|m4a|wav|flac|ogg|ts)$/i.test(v);  // media file
 }
 
+// Lines in the transcript at the last Save; starting a stream clears the transcript, so guard unsaved lines.
+let savedLines = 0;
 function start(value, label) {
+  const unsaved = lines.size - savedLines;
+  if (unsaved > 0 && !confirm(`Starting a new stream clears the transcript, and ${unsaved === 1 ? "1 line hasn't" : unsaved + " lines haven't"} been saved.\n\nOK starts the new stream. Cancel keeps this transcript so you can save it first.`)) return Promise.resolve();
   startedUrl = value;
   setTitle(label || 'Starting…');
   if (!embedded) showStage('pending', 'Finding the stream…');
@@ -578,11 +595,17 @@ document.addEventListener('keydown', e => {
   if (id && !e.repeat) {
     if (!$(id).disabled) { $(id).checked = !$(id).checked; applyPrefs(); }
     e.preventDefault();
-  } else if (e.key === ' ' && !e.target.closest('button, input, select, a, .res, .item')) {
+  } else if (e.key === ' ' && !e.target.closest('button, input[type=checkbox], select, a, .res, .item')) {
     e.preventDefault();  // no page scroll while peeking
     document.body.classList.add('peek');
   }
 });
+// A layer clicked with the mouse gives up focus, so the next Space peeks instead of toggling it back.
+// Keyboard users keep focus and keep Space-to-toggle.
+let pointerUsed = false;
+document.addEventListener('pointerdown', () => { pointerUsed = true; }, true);
+document.addEventListener('keydown', () => { pointerUsed = false; }, true);
+for (const id of Object.keys(toggles)) $(id).addEventListener('change', e => { if (pointerUsed) e.target.blur(); });
 const endPeek = () => document.body.classList.remove('peek');
 document.addEventListener('keyup', e => { if (e.key === ' ') endPeek(); });
 window.addEventListener('blur', endPeek);
@@ -631,6 +654,7 @@ $('save').onclick = () => {
   a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
   a.download = `transcript-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.txt`;
   a.click();
+  savedLines = lines.size;
 };
 </script>
 </body>

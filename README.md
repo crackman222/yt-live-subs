@@ -7,7 +7,7 @@ YouTube live ──yt-dlp──▶ ffmpeg (16 kHz audio) ──▶ Soniox real-t
    ──▶ furigana + romaji added on your computer ──▶ subtitle page in your browser
 ```
 
-Speech recognition and translation use **Soniox** (about $0.18 per hour of audio). A free offline engine (Whisper, on your CPU) is also included; it's slower and its English is weaker.
+Speech recognition and translation use **Soniox** (about $0.18 per hour of audio). A free local mode that runs on your own computer is also included; see [Local mode](#local-mode-free-offline).
 
 ## Setup (once)
 
@@ -89,7 +89,43 @@ Anyone on your network can open the page and start streams, and Soniox charges g
 | `--host 0.0.0.0` | `127.0.0.1` | Address to listen on. Use `0.0.0.0` to reach the page from other devices on your local network. |
 | `--no-browser` | off | Don't open the page automatically. |
 | `--model small` | small | Whisper engine only: which model to use. See [Offline models](#offline-models). |
+| `--model-dir PATH` | none | Whisper engine only: load a Whisper ONNX export from a folder instead, such as Kotoba-Whisper. Japanese only. See [Local mode](#local-mode-free-offline). |
 | `--english-only` | off | Whisper engine only: skip the Japanese line, about 2x faster. |
+
+## Local mode (free, offline)
+
+Local mode needs two models on your computer:
+
+1. **A Japanese speech recognition (ASR) model** that turns the audio into Japanese text. The recommended one is [Kotoba-Whisper v2.0](https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0), a Whisper large-v3 distilled for Japanese.
+2. **A local LLM** that translates the Japanese lines into English, for example `qwen3:4b` in [Ollama](https://ollama.com).
+
+Doing it in two steps is usually more accurate than a small all-in-one model such as Whisper `small` with its built-in translation: a Japanese-only ASR model writes a cleaner transcript, and an LLM writes more natural English than Whisper's translate mode. The cost is extra delay, because each sentence is recognised first and then translated. Soniox still does both in one step, with less delay, in the cloud.
+
+**Status:** the Japanese ASR part works now. The LLM translation step isn't built yet, so with Kotoba-Whisper the English line stays empty. Without `--model-dir`, the Whisper engine still uses Whisper's own translation as before.
+
+### Kotoba-Whisper (faster-whisper, recommended)
+
+kotoba-tech publishes an official [faster-whisper version](https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0-faster) (1.5 GB). It runs on the CPU with int8.
+
+1. `python -m pip install -r requirements-offline.txt`
+2. `hf download kotoba-tech/kotoba-whisper-v2.0-faster --local-dir D:\HF\kotoba-whisper-v2.0-faster`
+3. `python live_subs.py --engine whisper --model-dir D:\HF\kotoba-whisper-v2.0-faster`
+
+`--model-dir` picks faster-whisper when the folder has a `model.bin`, and ONNX otherwise.
+
+### Kotoba-Whisper (ONNX)
+
+1. `python -m pip install -r requirements-offline.txt`
+2. Download the model, for example to `D:\HF`:
+   ```
+   hf download elkalb/kotoba-whisper-v2.0-ONNX --local-dir D:\HF\kotoba-whisper-v2.0-onnx
+   ```
+3. Run:
+   ```
+   python live_subs.py --engine whisper --model-dir D:\HF\kotoba-whisper-v2.0-onnx
+   ```
+
+Any Whisper exported with Optimum or for Transformers.js (an `onnx` folder with `encoder_model` and `decoder_model_merged`, plus `tokenizer.json`) works the same way. On a 4-core laptop CPU (i7-1165G7), an 8-second sentence takes about 6 seconds, so during nonstop speech the subtitles fall about 10 seconds behind.
 
 ## Offline models
 
@@ -110,7 +146,7 @@ The models are OpenAI's Whisper weights converted to ONNX by the [sherpa-onnx](h
 
 ## What to expect
 
-- **Delay:** with Soniox, words show up while they're spoken and each sentence's English usually lands within a second or two of the sentence ending (Soniox waits for a pause before it finalizes). The offline Whisper engine shows each sentence about 3 to 4 seconds after it ends, all at once.
+- **Delay:** with Soniox, words show up while they're spoken and each sentence's English usually lands within a second or two of the sentence ending (Soniox waits for a pause before it finalizes). The offline Whisper engine shows each sentence about 3 to 4 seconds after it ends, all at once (longer with Kotoba-Whisper on a laptop CPU).
 - **Furigana and romaji** are generated on your computer by pykakasi from the Japanese text. They're right for most words but can pick the wrong reading for names and some kanji with several readings. Long vowels are written as spelled in kana (とうきょう → toukyou).
 - **Wrong key:** the page shows "Soniox rejected the API key" and the saved key is deleted, so the next run asks again.
 - **Can't find the stream:** YouTube changes often. Update with `python3 -m pip install -U yt-dlp`.

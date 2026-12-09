@@ -70,6 +70,8 @@ def ensure_models(size, cache, log):
     vad = cache / "silero_vad.onnx"
     if not vad.exists():
         _download(f"{RELEASES}/silero_vad.onnx", vad, log)
+    if size is None:  # using a model folder instead: only the VAD is needed
+        return vad, None
     mdir = cache / f"whisper-{size}"
     files = {k: mdir / f"{size}-{k}" for k in ("encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt")}
     if not all(p.exists() for p in files.values()):
@@ -121,10 +123,93 @@ class Recognizers:
         return out.get("ja", ""), out.get("en", "")
 
 
+def _mel_filters(n_mels=128, n_fft=400, sr=SAMPLE_RATE):
+    """Slaney-style mel filterbank, the same one Whisper's feature extractor uses."""
+    hz2mel = lambda f: np.where(f < 1000, 3 * f / 200, 15 + 27 * np.log(np.maximum(f, 1e-9) / 1000) / np.log(6.4))
+    mel2hz = lambda m: np.where(m < 15, 200 * m / 3, 1000 * 6.4 ** ((m - 15) / 27))
+    pts = mel2hz(np.linspace(hz2mel(0.0), hz2mel(sr / 2), n_mels + 2))
+    freqs = np.linspace(0, sr / 2, n_fft // 2 + 1)
+    lo, ce, hi = pts[:-2, None], pts[1:-1, None], pts[2:, None]
+    w = np.maximum(0, np.minimum((freqs - lo) / (ce - lo), (hi - freqs) / (hi - ce)))
+    return w * (2 / (hi - lo))
+
+
+class HFWhisper:
+    """A Whisper exported with Optimum / for Transformers.js (encoder_model + decoder_model_merged),
+    e.g. Kotoba-Whisper. Transcribes only: Kotoba-Whisper cannot translate, so English stays empty."""
+
+    def __init__(self, folder, source, threads):
+        import onnxruntime as ort
+        from tokenizers import Tokenizer
+
+        d = Path(folder)
+        pick = lambda stem: next(p for p in (d / "onnx" / f"{stem}_quantized.onnx", d / "onnx" / f"{stem}.onnx") if p.exists())
+        o = ort.SessionOptions()
+        o.intra_op_num_threads = threads
+        self.enc = ort.InferenceSession(str(pick("encoder_model")), o, providers=["CPUExecutionProvider"])
+        self.dec = ort.InferenceSession(str(pick("decoder_model_merged")), o, providers=["CPUExecutionProvider"])
+        self.tok = Tokenizer.from_file(str(d / "tokenizer.json"))
+        n_mels = self.enc.get_inputs()[0].shape[1]
+        self.mel = _mel_filters(n_mels)
+        self.prompt = [self.tok.token_to_id(t) for t in
+                       ("<|startoftranscript|>", f"<|{source}|>", "<|transcribe|>", "<|notimestamps|>")]
+        self.eot = self.tok.token_to_id("<|endoftext|>")
+        self.past = [(i.name, i.shape[1], i.shape[3]) for i in self.dec.get_inputs() if i.name.startswith("past")]
+        self.outs = [o.name for o in self.dec.get_outputs()]
+
+    def features(self, a):
+        a = np.pad(a[:30 * SAMPLE_RATE], (0, max(0, 30 * SAMPLE_RATE - len(a))))
+        a = np.pad(a, 200, mode="reflect")
+        win = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(400) / 400)
+        frames = np.lib.stride_tricks.sliding_window_view(a, 400)[::160][:3000] * win
+        m = np.log10(np.maximum(self.mel @ (np.abs(np.fft.rfft(frames, axis=1)) ** 2).T, 1e-10))
+        return ((np.maximum(m, m.max() - 8) + 4) / 4).astype(np.float32)[None]
+
+    def __call__(self, audio):
+        h = self.enc.run(None, {"input_features": self.features(audio)})[0]
+        past = {n: np.zeros((1, heads, 0, dim), np.float32) for n, heads, dim in self.past}
+        ids, out = np.array([self.prompt], np.int64), []
+        for step in range(224):  # Whisper's max new tokens
+            r = self.dec.run(None, {"input_ids": ids, "encoder_hidden_states": h,
+                                    "use_cache_branch": np.array([step > 0]), **past})
+            nxt = int(r[0][0, -1].argmax())
+            if nxt == self.eot:
+                break
+            out.append(nxt)
+            pres = dict(zip(self.outs, r))
+            for n in past:
+                if step == 0 or ".decoder." in n:  # cross-attention cache is only produced on the first step
+                    past[n] = pres[n.replace("past_key_values", "present")]
+            ids = np.array([[nxt]], np.int64)
+        return clean(self.tok.decode(out)), ""
+
+
+class FasterWhisper:
+    """A CTranslate2 (faster-whisper) model folder, e.g. kotoba-tech/kotoba-whisper-v2.0-faster.
+    Transcribes only, like HFWhisper."""
+
+    def __init__(self, folder, source, threads):
+        from faster_whisper import WhisperModel
+
+        # shortcut: CPU int8 only; CUDA needs cuBLAS/cuDNN DLLs, add a device option if that's set up
+        self.model = WhisperModel(str(folder), device="cpu", compute_type="int8", cpu_threads=threads)
+        self.source = source
+
+    def __call__(self, audio):
+        segs, _ = self.model.transcribe(audio, language=self.source, task="transcribe", beam_size=1,
+                                        condition_on_previous_text=False, without_timestamps=True)
+        return clean("".join(s.text for s in segs)), ""
+
+
 def run(args, audio, emit, status, log, stop, cache):
-    vad_path, files = ensure_models(args.model, cache, log)
-    log(f"Loading Whisper {args.model} ...")
-    recog = Recognizers(files, args.source, args.threads, args.english_only)
+    vad_path, files = ensure_models(None if args.model_dir else args.model, cache, log)
+    if args.model_dir:
+        log(f"Loading {args.model_dir} ...")
+        kind = FasterWhisper if (Path(args.model_dir) / "model.bin").exists() else HFWhisper
+        recog = kind(args.model_dir, args.source, args.threads)
+    else:
+        log(f"Loading Whisper {args.model} ...")
+        recog = Recognizers(files, args.source, args.threads, args.english_only)
 
     vcfg = sherpa_onnx.VadModelConfig()
     vcfg.silero_vad.model = str(vad_path)
