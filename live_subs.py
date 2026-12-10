@@ -320,6 +320,12 @@ def make_handler(hub, config, start, set_playing, stop_stream):
                 self._send((STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
             elif path in ASSETS:
                 self._send((STATIC / path[1:]).read_bytes(), ASSETS[path])
+            elif path == "/programs":  # window titles: only for this computer, not the LAN
+                if self.client_address[0] != "127.0.0.1":
+                    return self._send(b"forbidden", "text/plain", 403)
+                import app_audio
+                progs = app_audio.programs() if sys.platform == "win32" else []
+                self._send(json.dumps(progs, ensure_ascii=False).encode(), "application/json")
             elif path == "/config":
                 self._send(json.dumps(config).encode(), "application/json")
             elif path == "/search":
@@ -380,10 +386,58 @@ def make_handler(hub, config, start, set_playing, stop_stream):
             url = body.get("url")
             if not isinstance(url, str) or not url.strip():
                 return self._send(b"missing url", "text/plain", 400)
+            if url.startswith("app:") and self.client_address[0] != "127.0.0.1":
+                return self._send(b"forbidden", "text/plain", 403)
             start(url.strip())
             self._send(b"{}", "application/json")
 
     return Handler
+
+
+# ---------------------------------------------------------------- desktop window
+
+def run_desktop(page):
+    """The page in an app window, plus an always-on-top window with only the subtitles.
+
+    shortcut: the overlay window shrinks to fit the subtitle box instead of being see-through, because
+    pywebview's transparent=True still paints an opaque window on Windows (tested with 6.2.1) and a
+    color key doesn't cut through WebView2. Revisit if pywebview gets real transparency on WinForms.
+    """
+    try:
+        import webview
+    except ImportError:
+        sys.exit("The app window needs pywebview: pip install pywebview")
+    windows = {}
+
+    class Api:  # the page calls these as window.pywebview.api.*
+        def overlay(self):
+            if windows.get("overlay"):
+                return windows["overlay"].show()
+            scr = webview.screens[0]
+            w, h = min(1100, scr.width - 40), 260
+            ov = webview.create_window("Live Subtitles overlay", page + "?mode=overlay&clear=1", js_api=self,
+                                       width=w, height=h, x=(scr.width - w) // 2, y=scr.height - h - 70,
+                                       frameless=True, easy_drag=True, on_top=True, min_size=(20, 10),
+                                       background_color="#000000")
+            ov.events.closed += lambda: windows.pop("overlay", None)
+            windows["overlay"] = ov
+
+        def fit(self, w, h):
+            """Size the overlay to the subtitles, keeping its bottom centre where the user put it."""
+            ov = windows.get("overlay")
+            if ov:
+                cx, bottom = ov.x + ov.width / 2, ov.y + ov.height
+                ov.resize(int(w), int(h))
+                ov.move(round(cx - ov.width / 2), round(bottom - ov.height))  # Windows may round the size
+
+        def close_overlay(self):
+            if windows.get("overlay"):
+                windows["overlay"].destroy()
+
+    main_window = webview.create_window("Live Subtitles", page, js_api=Api(), width=1280, height=820, min_size=(480, 400))
+    # Closing the main window quits, overlay included.
+    main_window.events.closed += lambda: windows.get("overlay") and windows["overlay"].destroy()
+    webview.start()
 
 
 # ---------------------------------------------------------------- main
@@ -402,6 +456,9 @@ def main():
                    help="address to listen on (default 127.0.0.1; use 0.0.0.0 for your local network)")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--no-browser", action="store_true", help="don't open the subtitle page automatically")
+    p.add_argument("--app", action="store_true",
+                   help="open in its own window instead of the browser, with an always-on-top subtitle overlay "
+                        "(needs: pip install pywebview)")
     g = p.add_argument_group("Soniox")
     g.add_argument("--soniox-key", help="API key (or set SONIOX_API_KEY; otherwise you are asked once)")
     g.add_argument("--soniox-model", default="stt-rt-v6")
@@ -498,6 +555,26 @@ def main():
 
         log(f"Starting: {url}")
         src, headers, live, realtime = url, "", False, args.realtime
+        if url.startswith("app:"):  # one program's audio, picked on the page (Windows)
+            import app_audio
+            import psutil
+            try:
+                pid = int(url[4:])
+                name = psutil.Process(pid).name()
+            except (ValueError, psutil.Error):
+                return status("error: that program has closed, pick it again")
+            publish({"type": "meta", "title": name, "video_id": None, "live": False, "app": True})
+            audio = app_audio.open_capture(pid, stop)
+            try:
+                if args.engine == "soniox":
+                    engine.run(args, key, audio, emit, status, log, stop)
+                else:
+                    engine.run(args, audio, emit, status, log, stop, CACHE)
+            finally:
+                audio.close()  # ends the capture thread if the engine stopped first
+            if not stop.is_set() and not hub.status["text"].startswith("error"):
+                status("stream ended")  # the program closed
+            return
         if os.path.exists(url):
             publish({"type": "meta", "title": os.path.basename(url), "video_id": None, "live": False})
         else:
@@ -541,7 +618,7 @@ def main():
             status("stream ended")
         log("Done. Paste another link on the page, or press Ctrl+C to quit.")
 
-    config = {"engine": args.engine, "english_only": args.engine == "whisper" and args.english_only}
+    config = {"engine": args.engine, "desktop": args.app, "programs": sys.platform == "win32", "english_only": args.engine == "whisper" and args.english_only}
     server = ThreadingHTTPServer((args.host, args.port), make_handler(hub, config, start, set_playing, stop_stream))
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -557,6 +634,11 @@ def main():
     else:
         hub.publish({"type": "status", "text": "waiting for a link"})
         log("Paste a YouTube link on the page to start.")
+    if args.app:
+        run_desktop(page)
+        if session["stop"]:
+            session["stop"].set()
+        return
     if not args.no_browser:
         webbrowser.open(page)
 

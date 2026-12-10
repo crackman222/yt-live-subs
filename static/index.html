@@ -143,6 +143,13 @@
   body.overlay .stage { aspect-ratio: auto; height: 100vh; border-radius: 0; }
   body.overlay .stage iframe, body.overlay .stage .empty { display: none; }
   body.overlay .subs { bottom: 50%; transform: translate(-50%, 50%); }
+  /* The desktop app's overlay window, which the app shrinks to exactly the subtitle box (or the hint). */
+  .clear, .clear body.overlay { background: #000; }
+  .clear body.overlay, .clear body.overlay main, .clear body.overlay .stage { display: block; height: auto; background: #000; position: static; }
+  .clear body.overlay .subs, .clear .stage .hint { position: static; transform: none; width: max-content; max-width: 1000px; margin: 0; }
+  .clear .subs { gap: 0; }
+  .clear .subs .box, .clear .stage .hint { border-radius: 0; }
+  .clear .stage .hint { max-width: none; opacity: .8; }
 </style>
 </head>
 <body>
@@ -154,6 +161,7 @@
     <input id="url" class="input" type="text" placeholder="Paste a YouTube link or search YouTube" aria-label="YouTube link or search" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="results" aria-expanded="false" required>
     <button id="go" class="btn" data-variant="outline">Start</button>
     </div>
+    <button type="button" id="apps" class="btn" data-variant="outline" title="Subtitles for any program's sound, such as a browser or video player" hidden>Listen to an app</button>
     <div id="results" role="listbox" aria-label="Search results" hidden></div>
   </form>
   <div class="now">
@@ -175,10 +183,12 @@
         <div class="en">Nice weather today, isn't it?</div>
       </div></div>
       <p id="costNote" hidden>Soniox bills about $0.18 per hour of audio while subtitles run. Stop, or close this tab, to end it.</p>
+      <p id="appsNote" hidden>Watching somewhere else? Pick <b>Listen to an app</b> to subtitle a program's sound instead.</p>
       <p>Switch each layer on or off in the panel.</p></div>
     <div class="empty pending" id="pending" hidden><p class="what">Finding the stream…</p><p>This usually takes a few seconds.</p></div>
     <div class="hint" id="muteHint" hidden>The video starts muted. Unmute it in the player to hear the audio.</div>
     <div class="hint" id="embedHint" hidden>This video can't play here, but subtitles still run from its audio. They won't follow pause or seek on youtube.com; overlay mode does (see Help).</div>
+    <div class="hint" id="ovHint" hidden></div>
     <div class="subs" id="subs"></div>
   </div>
   <aside class="side">
@@ -220,7 +230,23 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('yls.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem('yls.' + k, JSON.stringify(v)); } catch {} },
 };
-if (new URLSearchParams(location.search).get('mode') === 'overlay') document.body.classList.add('overlay');
+const params = new URLSearchParams(location.search);
+if (params.get('mode') === 'overlay') document.body.classList.add('overlay');
+const clear = params.has('clear');  // inside the desktop app's see-through overlay window
+if (clear) document.documentElement.classList.add('clear');
+const desktop = () => window.pywebview && window.pywebview.api;
+// The overlay window takes the size of what it shows, so nothing but the subtitle box covers the screen.
+let fitted = '';
+function fitWindow() {
+  const el = $('ovHint').hidden ? $('subs') : $('ovHint');
+  const r = el.getBoundingClientRect(), w = Math.ceil(r.width), h = Math.ceil(r.height);
+  if (!w || !h || !desktop() || `${w}x${h}` === fitted) return;
+  fitted = `${w}x${h}`;
+  desktop().fit(w, h);
+}
+if (clear) { setInterval(fitWindow, 500); window.addEventListener('pywebviewready', fitWindow); }
+// The overlay window has no title bar: Esc closes it.
+document.addEventListener('keydown', e => { if (clear && e.key === 'Escape' && desktop()) desktop().close_overlay(); });
 
 // What the stage shows before video or lines arrive: the first-run sample, "finding the stream", or nothing.
 function showStage(which, what) {
@@ -327,6 +353,8 @@ function renderOverlay() {
   const newest = shown[shown.length - 1];
   if (newest && newest.final && now - (newest.updated + hold) > 8000) shown = [];
   const key = JSON.stringify(shown.map(l => [l.id, l.ja, l.en]));
+  if (clear) $('ovHint').hidden = shown.length > 0;  // something to grab when no line is showing
+  if (clear) requestAnimationFrame(fitWindow);
   if (key === lastOverlay) return;
   lastOverlay = key;
   $('subs').replaceChildren(...shown.map((l, i) => {
@@ -374,6 +402,7 @@ function showLag(delay) {
 function handle(ev) {
   if (ev.type === 'status') {
     $('status').textContent = statusLabel(ev.text);
+    $('ovHint').textContent = `Live Subtitles · ${statusLabel(ev.text)} · drag to move, Esc to close`;
     $('status').className = 'badge pill' + (ev.text === 'listening' ? ' ok' : ev.text.startsWith('error') ? ' err' : '');
     $('stop').hidden = /^(error|stopped|page closed|stream ended|waiting|starting)/.test(ev.text);
     setListening(ev.text === 'listening');
@@ -386,7 +415,8 @@ function handle(ev) {
   } else if (ev.type === 'meta') {
     streamTitle = ev.title || '';
     setTitle(streamTitle);
-    if (startedUrl) remember(startedUrl, ev);
+    if (startedUrl && !ev.app) remember(startedUrl, ev);
+    if (ev.app && desktop() && !clear) desktop().overlay();  // a program's sound: the subtitles go over it
     $('live').hidden = !ev.live;
     isLive = !!ev.live;
     embed(ev.video_id);
@@ -411,6 +441,8 @@ fetch('/config').then(r => r.json()).then(c => {
   showEngine();
   $('engine').hidden = false;
   $('costNote').hidden = c.engine !== 'soniox';
+  $('apps').hidden = $('appsNote').hidden = !c.programs;
+  if (!c.desktop) $('popout').title = "Opens a normal browser window, which can't be see-through. For a see-through overlay on top of everything, run start_app.bat.";
   if (c.english_only) { $('showJa').checked = false; $('showJa').disabled = true; applyPrefs(); }
 }).catch(() => {});
 
@@ -505,6 +537,7 @@ function resultButton(v) {
   img.alt = ''; img.loading = 'lazy';
   if (v.thumbnail) img.src = v.thumbnail; else img.style.visibility = 'hidden';
   img.onerror = () => { img.style.visibility = 'hidden'; };
+  if (v.app) img.hidden = true;
   const txt = document.createElement('span');
   txt.className = 'txt';
   const t = document.createElement('span');
@@ -521,7 +554,7 @@ function resultButton(v) {
     p.className = 'badge pill live'; p.textContent = 'LIVE';
     b.append(p);
   }
-  b.onclick = () => { $('url').value = v.url; $('go').textContent = 'Start'; closeResults(); start(v.url, v.title); };
+  b.onclick = () => { if (!v.app) $('url').value = v.url; $('go').textContent = 'Start'; closeResults(); start(v.url, v.title); };
   return b;
 }
 
@@ -648,7 +681,20 @@ $('stop').onclick = () => {
     .finally(() => { b.disabled = false; b.lastChild.textContent = 'Stop'; });
 };
 $('full').onclick = () => $('stage').requestFullscreen().catch(() => {});
-$('popout').onclick = () => window.open('/?mode=overlay', 'subs', 'width=1000,height=300');
+$('popout').onclick = () => desktop() ? desktop().overlay() : window.open('/?mode=overlay', 'subs', 'width=1000,height=300');
+
+// Programs on this PC: subtitles from one program's sound (Windows), e.g. a browser playing a video elsewhere.
+$('apps').onclick = async () => {
+  results.hidden = false;
+  $('url').setAttribute('aria-expanded', 'true');
+  results.replaceChildren(note('Looking for programs…'));
+  try {
+    const r = await fetch('/programs');
+    if (!r.ok) throw new Error();
+    const list = (await r.json()).map(p => ({ url: 'app:' + p.pid, title: p.title, channel: p.name, app: true }));
+    results.replaceChildren(list.length ? section('Programs · pick the one playing the sound', false, list) : note('No programs with a window found.'));
+  } catch { results.replaceChildren(note("Couldn't list programs.")); }
+};
 $('save').onclick = () => {
   const text = [...lines.values()].map(l =>
     `[${fmt(l.stream_time)}]\n${l.ja}\n${l.parts && l.parts.some(p => p[1]) ? l.parts.map(([t, r]) => r ? `${t}(${r})` : t).join('') + '\n' : ''}${l.romaji ? l.romaji + '\n' : ''}${l.en}\n`

@@ -2,3 +2,5 @@ websockets>=12
 pykakasi>=2.2
 yt-dlp
 python-dotenv
+psutil
+pywebview>=6.1; sys_platform == "win32"  # app window and overlay (live_subs.py --app)

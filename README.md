@@ -41,7 +41,13 @@ For normal (not live) videos, pausing the embedded video pauses the subtitles to
 
 It also works on normal videos and local files, played at real speed: `python3 live_subs.py lecture.mp4 --realtime`.
 
-## Overlay mode: subtitles floating over your browser
+## App window: subtitles over any program (Windows)
+
+Double-click `start_app.bat` (or run `python live_subs.py --app`). The same page opens in its own window instead of the browser. Click **Listen to an app** and pick the program that's playing the sound, such as Chrome, a video player or a game. The app hears only that program (and its child processes, so every Chrome tab counts), and the subtitles show in a see-through window that stays on top of everything. Drag it to move it, press Esc on it to close it, and **Pop out subtitles** brings it back. Closing the program ends the subtitles.
+
+It needs Windows 10 (build 20348) or Windows 11, and no browser extension. Since it hears the whole program, keep other sound in that program quiet while you watch. In the browser version, **Listen to an app** works too, but the subtitles stay on the page.
+
+## Overlay mode: subtitles floating over your browser (older, uses the browser extension)
 
 `overlay.py` is a second way to use the app. Instead of a web page, it shows only the subtitles in a small window that stays on top of everything, and it follows whatever YouTube video you're watching in Chrome, Edge or Firefox. You don't paste any links.
 
