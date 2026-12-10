@@ -1,0 +1,54 @@
+{
+  "skills": {
+    "basecoat": {
+      "commit": "21df3387d96586bbc63d4329f619ad44ce6f3489",
+      "computedHash": "d40e9de57695a7d1f398c92ec17fed8159b179fd4a2935f30c67edc16b23fd51",
+      "skillPath": "skills/basecoat/SKILL.md",
+      "source": "hunvreus/basecoat",
+      "sourceType": "github"
+    },
+    "bootstrap-color-system": {
+      "commit": "3afaea9d371c1604f59d94bcb18d900362adcdcb",
+      "computedHash": "0aa4cf0f8e3fda9c2355646d25e27d4a6a24cb8e83cddfdbddc2d4dc9c5c0bca",
+      "skillPath": "skills/bootstrap-color-system/SKILL.md",
+      "source": "twbs/bootstrap",
+      "sourceType": "github"
+    },
+    "bootstrap-component": {
+      "commit": "3afaea9d371c1604f59d94bcb18d900362adcdcb",
+      "computedHash": "032082fb9cdad967d7d0dae7d3c17ce1e8005ac0bc83dbfe7b5e9b9aeefeaf42",
+      "skillPath": "skills/bootstrap-component/SKILL.md",
+      "source": "twbs/bootstrap",
+      "sourceType": "github"
+    },
+    "bootstrap-utility-api": {
+      "commit": "3afaea9d371c1604f59d94bcb18d900362adcdcb",
+      "computedHash": "120c43c5cfb7deab255318829f679f0945f676002a37f3b614e7a75c6fcc7e25",
+      "skillPath": "skills/bootstrap-utility-api/SKILL.md",
+      "source": "twbs/bootstrap",
+      "sourceType": "github"
+    },
+    "bootstrap-v6-install": {
+      "commit": "3afaea9d371c1604f59d94bcb18d900362adcdcb",
+      "computedHash": "2afe005f7205772bf157e99c88864356ec6042b6b538626efccc460c34c350a7",
+      "skillPath": "skills/bootstrap-v6-install/SKILL.md",
+      "source": "twbs/bootstrap",
+      "sourceType": "github"
+    },
+    "migrate-radix-to-base": {
+      "commit": "c666d3cf934de461faf5ebfb24717cf06ab3bbd5",
+      "computedHash": "7644de21e9aa533904def58c30f809ae6574c3cabc6396ab8b03dee751e8ffbe",
+      "skillPath": "skills/migrate-radix-to-base/SKILL.md",
+      "source": "shadcn-ui/ui",
+      "sourceType": "github"
+    },
+    "shadcn": {
+      "commit": "c666d3cf934de461faf5ebfb24717cf06ab3bbd5",
+      "computedHash": "837ecde5b9364a0fd9b8c422c00476e7b3e962d94d6380d6a203d5b6913463ed",
+      "skillPath": "skills/shadcn/SKILL.md",
+      "source": "shadcn-ui/ui",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

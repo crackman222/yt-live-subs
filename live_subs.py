@@ -34,6 +34,8 @@ SAMPLE_RATE = 16000
 CACHE = Path(os.environ.get("YT_LIVE_SUBS_CACHE", Path(__file__).resolve().parent / "models"))  # Whisper models
 KEY_FILE = Path.home() / ".cache" / "yt-live-subs" / "soniox_key"  # outside the project, so it never gets shared
 STATIC = Path(__file__).resolve().parent / "static"
+ASSETS = {"/basecoat.css": "text/css; charset=utf-8", "/basecoat.js": "text/javascript; charset=utf-8",
+          "/range.js": "text/javascript; charset=utf-8"}  # Basecoat, served from static/
 
 
 def log(*a):
@@ -316,6 +318,8 @@ def make_handler(hub, config, start, set_playing, stop_stream):
             path = parsed.path
             if path in ("/", "/index.html"):
                 self._send((STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
+            elif path in ASSETS:
+                self._send((STATIC / path[1:]).read_bytes(), ASSETS[path])
             elif path == "/config":
                 self._send(json.dumps(config).encode(), "application/json")
             elif path == "/search":

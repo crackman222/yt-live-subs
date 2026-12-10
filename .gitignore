@@ -19,3 +19,6 @@ Thumbs.db
 
 test_assembler.py
 test_playback.py
+
+.agents/
+.claude/

@@ -11,6 +11,21 @@
         ],
         "createdAt": "2026-12-08T16:00:55.770Z",
         "reason": "user confirmed: chose 'Neutral + dot' (listening pill with a small pulsing dot) in the critique questions; dot shows only while audio is streaming to Soniox and billing"
+      },
+      {
+        "rule": "design-system-font",
+        "value": "geist",
+        "createdAt": "2026-12-10T06:50:21.568Z",
+        "reason": "assistant: Basecoat's stylesheet names Geist in its default --font-sans; the page overrides --font-sans with the DESIGN.md system stack, so Geist is never used"
+      },
+      {
+        "rule": "gradient-text",
+        "value": "*",
+        "files": [
+          "static/index.html"
+        ],
+        "createdAt": "2026-12-10T06:50:21.684Z",
+        "reason": "assistant: the only gradient text is Basecoat's unused .shimmer utility inside the vendored basecoat.css; no element on the page uses it"
       }
     ]
   }
