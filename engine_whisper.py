@@ -228,6 +228,7 @@ def run(args, audio, emit, status, log, stop, cache):
             if seg is None:
                 return
             samples, start, cut_at = seg
+            end = start + len(samples) / SAMPLE_RATE
             # If the CPU fell behind, merge waiting segments into one call so we catch up.
             while not segments.empty() and len(samples) < 25 * SAMPLE_RATE:
                 nxt = segments.get()
@@ -235,10 +236,11 @@ def run(args, audio, emit, status, log, stop, cache):
                     segments.put(None)
                     break
                 samples = np.concatenate([samples, np.zeros(SAMPLE_RATE // 5, np.float32), nxt[0]])
+                end = nxt[1] + len(nxt[0]) / SAMPLE_RATE
             ja, en = recog(samples)
             if ja or en:
                 n += 1
-                emit(n, ja, en, True, start, round(time.time() - cut_at, 2), time.time())
+                emit(n, ja, en, True, start, round(time.time() - cut_at + args.min_silence, 2), time.time(), end=end)
 
     th = threading.Thread(target=worker, daemon=True)
     th.start()

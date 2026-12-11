@@ -33,11 +33,15 @@ A page opens at http://127.0.0.1:8765 with the video, subtitles on top and a tra
 
 On the page:
 - **日本語 / Furigana / Romaji / English** turn each part on or off. Your choices are remembered. Tip: hide English to test yourself, then turn it back on.
-- **Sync +Ns** holds subtitles back if they show up before the speech in the video.
 - **Pop out subtitles** opens a subtitles-only window. Use it when a stream can't be embedded: watch on youtube.com and put the window under the video.
 - **Save transcript** downloads every line (Japanese, reading, romaji, English) as a text file.
 
-For normal (not live) videos, pausing the embedded video pauses the subtitles too, so they stay in step. This only works with the embedded player, not a video playing on youtube.com.
+**Subtitles line up with the video by themselves; there is no sync setting.**
+- Normal videos: the app sends the audio to Soniox a few seconds ahead of the embedded player, so each line is ready before it's spoken, and shows it when the player reaches that moment. The head start adjusts itself to how fast the engine answers. Pausing holds the audio, and skipping restarts it at the new spot.
+- Live streams: the audio comes from the live edge, and the player runs a few seconds behind it. The app reads that gap from the player and holds each line until the video gets there.
+- A program's sound (**Listen to an app**), or a video that can't play on the page: the sound is heard as it's captured, so lines show as soon as they're ready, about a second or two after the speech.
+
+The line under the controls says which of these is running. `[` and `]` nudge subtitles by half a second, in case the automatic timing is off (please say so if you need them).
 
 It also works on normal videos and local files, played at real speed: `python3 live_subs.py lecture.mp4 --realtime`.
 

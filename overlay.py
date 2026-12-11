@@ -164,7 +164,7 @@ class Follower:
         proc = start_ffmpeg(src, headers, live=live, realtime=not live, start=pos)
         log(f"Following {'LIVE ' if live else ''}{title}" + ("" if live else f" from {pos:.1f}s"))
 
-        def emit(line_id, ja, en, final, stream_time, delay, first_seen):
+        def emit(line_id, ja, en, final, stream_time, delay, first_seen, **_):
             if gen == self.gen:
                 self.on_line(gen, line_id, ja, en, final, first_seen)
 

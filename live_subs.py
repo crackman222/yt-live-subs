@@ -7,6 +7,7 @@
 """
 
 import argparse
+import bisect
 import getpass
 import json
 import os
@@ -18,7 +19,7 @@ import sys
 import threading
 import time
 import webbrowser
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -179,45 +180,193 @@ def start_ffmpeg(src, headers="", live=False, realtime=False, start=0.0):
     return subprocess.Popen(cmd, stdout=subprocess.PIPE)
 
 
-class Playback:
-    """Hands a video's audio to the engine at playback speed, and holds it while the
-    video on the page is paused, so the subtitles stay in step with what you see."""
+BYTES_PER_SEC = SAMPLE_RATE * 2
+LIVE_FUDGE = 1.0     # live: our audio is read a little after the player's edge sees it (seconds)
+SEEK_SILENCE = 0.8   # seconds of silence sent on a seek, to end the sentence from before it
 
-    def __init__(self, stop):
-        self.f = None
+
+class Source:
+    """Audio on its way to the engine. Remembers when each part was handed over (wall clock)
+    and where it sits in the video, so every subtitle line can be timed against the player."""
+
+    paced = True  # the engine doesn't need to pace this audio itself
+
+    def __init__(self, f, stop, realtime=False):
+        self.f = f
         self.stop = stop
-        self.playing = threading.Event()
-        self.playing.set()
+        self.realtime = realtime  # never run more than half a second ahead of the clock
         self.lock = threading.Lock()
-        self.sent = 0
-        self.base = None       # when audio position 0 "played", moved forward by every pause
-        self.paused_at = None
-
-    def set_playing(self, on):
-        with self.lock:
-            now = time.monotonic()
-            if on and self.paused_at is not None:
-                if self.base is not None:
-                    self.base += now - self.paused_at
-                self.paused_at = None
-                self.playing.set()
-            elif not on and self.paused_at is None:
-                self.paused_at = now
-                self.playing.clear()
+        self.pos = 0                       # audio bytes handed to the engine
+        self.walls = deque(maxlen=40000)   # (audio seconds handed over so far, wall time), about an hour
+        self.segs = [(0.0, 0.0, 0)]        # (audio seconds, video seconds, segment no.): a new one on each seek
+        self.t0 = None
 
     def read(self, n):
-        while not self.playing.wait(0.5):
+        if self.realtime:
+            self._pace()
+        data = self.f.read(n)
+        self._took(data)
+        return data
+
+    def _pace(self):
+        now = time.time()
+        if self.t0 is None:
+            self.t0 = now - self.pos / BYTES_PER_SEC
+        ahead = self.pos / BYTES_PER_SEC - (now - self.t0)
+        if ahead > 0.5:  # live HLS arrives in bursts; hand it over at playing speed
+            time.sleep(ahead - 0.5)
+
+    def _took(self, data):
+        with self.lock:
+            self.pos += len(data)
+            self.walls.append((self.pos / BYTES_PER_SEC, time.time()))
+
+    def wall_at(self, sec):
+        """When the audio at `sec` (seconds since this source started) went to the engine."""
+        with self.lock:
+            if not self.walls or sec < self.walls[0][0] - 0.2:
+                return None
+            i = bisect.bisect_left(self.walls, (sec,))
+            return self.walls[min(i, len(self.walls) - 1)][1]
+
+    def media_at(self, sec):
+        """(video seconds, segment no.) of the audio at `sec`."""
+        with self.lock:
+            for a, m, n in reversed(self.segs):
+                if sec >= a - 0.05:
+                    return m + max(0.0, sec - a), n
+            a, m, n = self.segs[0]
+            return m, n
+
+    def close(self):
+        if hasattr(self.f, "close"):
+            self.f.close()
+
+
+class Playback(Source):
+    """A normal video in the page's player. The audio goes to the engine a few seconds ahead of
+    the player (the lead), so each line is ready before its moment, and the page shows it when the
+    player gets there. Pausing holds the audio; seeking restarts it at the new spot."""
+
+    def __init__(self, stop, open_at, lead):
+        super().__init__(None, stop)
+        self.open_at = open_at           # video seconds -> ffmpeg process
+        self.proc = open_at(0.0)
+        self.f = self.proc.stdout
+        self.player = None               # latest report from the page; False when it has no player
+        self.duration = None
+        self.created = time.time()
+        self.lead = lead
+        self.latencies = deque(maxlen=20)
+        self.want = None                 # restart here (a seek)
+        self.silence = 0                 # bytes of silence still to send before the new spot
+        self.next_seg = None
+        self.retries = 0
+
+    # -- engine delay, measured as we go
+    def note_latency(self, sec):
+        if sec is None or sec < 0 or sec > 30:
+            return
+        self.latencies.append(sec)
+        if len(self.latencies) >= 3:
+            xs = sorted(self.latencies)
+            self.lead = round(min(10.0, max(2.5, xs[int(0.8 * (len(xs) - 1))] + 1.0)), 1)
+
+    # -- the page's player
+    def player_now(self):
+        p = self.player
+        if not p:
+            return None
+        return p["pos"] + ((time.time() - p["wall"]) * p["rate"] if p["playing"] else 0.0)
+
+    def media_now(self):
+        a, m, _ = self.segs[-1]
+        return m + self.pos / BYTES_PER_SEC - a
+
+    def update(self, pos, playing, rate, duration):
+        with self.lock:
+            if pos is None:
+                self.player = False  # the video can't play on the page: run at playing speed
+                return
+            if duration:
+                self.duration = duration
+            predicted = self.player_now()
+            if predicted is not None and abs(pos - predicted) > 1.5:
+                media = self.media_now()
+                # A small step back into audio we already sent needs nothing; anything else restarts.
+                if not (media - self.lead - 1 <= pos <= media):
+                    self.want = pos
+            self.player = {"pos": pos, "wall": time.time(), "playing": playing, "rate": rate or 1.0}
+
+    def clock(self):
+        p = self.player
+        if not p:
+            return {"type": "clock", "mode": "free"}
+        return {"type": "clock", "mode": "video", "pos": round(p["pos"], 3), "now": p["wall"],
+                "playing": p["playing"], "rate": p["rate"], "seg": self.segs[-1][2], "lead": self.lead}
+
+    def _reopen(self, pos, gap=True):
+        old = self.proc
+        self.proc = self.open_at(pos)
+        old.kill()
+        with self.lock:
+            self.f = self.proc.stdout
+            self.t0 = None
+            if gap:
+                # A moment of silence first, so the engine closes the sentence it was hearing
+                # instead of gluing its end onto the first words at the new spot.
+                self.silence, self.next_seg = int(SEEK_SILENCE * BYTES_PER_SEC) // 2 * 2, pos
+            else:
+                self.segs.append((self.pos / BYTES_PER_SEC, pos, self.segs[-1][2] + 1))
+
+    def _send_silence(self, n):
+        k = min(n, self.silence)
+        self.silence -= k
+        self._took(b"\0" * k)
+        if not self.silence:
+            with self.lock:
+                self.segs.append((self.pos / BYTES_PER_SEC, self.next_seg, self.segs[-1][2] + 1))
+        return b"\0" * k
+
+    def read(self, n):
+        while True:
             if self.stop.is_set():
                 return b""
-        with self.lock:
-            if self.base is None:
-                self.base = time.monotonic()
-            ahead = self.sent / (SAMPLE_RATE * 2) - (time.monotonic() - self.base)
-        if ahead > 0.3:
-            time.sleep(ahead - 0.3)
+            with self.lock:
+                want, self.want = self.want, None
+            if want is not None:
+                log(f"Seek: restarting the audio at {want:.1f}s")
+                self._reopen(max(0.0, want))
+            if self.silence:
+                return self._send_silence(n)
+            player = self.player
+            if player is None and time.time() - self.created < 10:
+                time.sleep(0.05)  # wait for the page's player to start (it begins at 0:00)
+                continue
+            now = self.player_now()
+            if now is not None:
+                self.t0 = None
+                if self.media_now() >= now + self.lead:
+                    time.sleep(0.05)
+                    continue
+            else:
+                self._pace()  # no player to follow: playing speed
+            break
         data = self.f.read(n)
-        self.sent += len(data)
+        if not data and self.player and not self.stop.is_set() and self.retries < 3 \
+                and self.duration and self.media_now() < self.duration - 2:
+            # ffmpeg gave up (a long pause can drop YouTube's connection): pick up where we were.
+            self.retries += 1
+            log("The audio connection dropped, reconnecting")
+            self._reopen(self.media_now(), gap=False)
+            return self.read(n)
+        if data:
+            self.retries = 0
+        self._took(data)
         return data
+
+    def close(self):
+        self.proc.kill()
 
 
 # ---------------------------------------------------------------- broadcasting
@@ -231,6 +380,7 @@ class Hub:
         self.seen_client = False  # a page has connected at least once
         self.lines = OrderedDict()
         self.meta = None
+        self.clock = None  # how the pages time lines: against the player, live edge, or as they come
         self.status = {"type": "status", "text": "starting"}
 
     def publish(self, event):
@@ -239,6 +389,8 @@ class Hub:
                 self.status = event
             elif event["type"] == "meta":
                 self.meta = event
+            elif event["type"] == "clock":
+                self.clock = event
             elif event["type"] == "line":
                 self.lines[event["id"]] = event  # lines update in place while they are being heard
                 while len(self.lines) > 500:
@@ -251,6 +403,7 @@ class Hub:
         with self.lock:
             self.lines.clear()
             self.meta = None
+            self.clock = None
             self.status = {"type": "status", "text": "starting"}
             for q in self.clients:
                 q.put({"type": "reset"})
@@ -260,7 +413,7 @@ class Hub:
         with self.lock:
             self.clients.append(q)
             self.seen_client = True
-            for e in [self.status, self.meta, *self.lines.values()]:
+            for e in [self.status, self.meta, self.clock, *self.lines.values()]:
                 if e:
                     q.put(e)
         return q
@@ -300,7 +453,7 @@ def soniox_key(args):
 
 # ---------------------------------------------------------------- web page
 
-def make_handler(hub, config, start, set_playing, stop_stream):
+def make_handler(hub, config, start, player_report, stop_stream):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -363,7 +516,7 @@ def make_handler(hub, config, start, set_playing, stop_stream):
 
         def do_POST(self):
             path = urlparse(self.path).path
-            if path not in ("/start", "/playing", "/stop"):
+            if path not in ("/start", "/player", "/stop"):
                 return self._send(b"not found", "text/plain", 404)
             # Only our own page may start a stream: other sites can't send JSON here without
             # a CORS preflight (which we never answer), and their Origin won't match.
@@ -380,8 +533,8 @@ def make_handler(hub, config, start, set_playing, stop_stream):
             if path == "/stop":
                 stop_stream("stopped \u2014 paste a link to start again")
                 return self._send(b"{}", "application/json")
-            if path == "/playing":
-                set_playing(bool(body.get("playing")))
+            if path == "/player":
+                player_report(body)
                 return self._send(b"{}", "application/json")
             url = body.get("url")
             if not isinstance(url, str) or not url.strip():
@@ -491,7 +644,7 @@ def main():
             sys.exit("The offline engine needs extra packages: pip install -r requirements-offline.txt")
 
     hub = Hub()
-    session = {"stop": None, "playback": None}
+    session = {"stop": None, "playback": None, "source": None, "live": False}
     session_lock = threading.Lock()
 
     def start(url):
@@ -500,14 +653,34 @@ def main():
             if session["stop"]:
                 session["stop"].set()
             stop = session["stop"] = threading.Event()
-            session["playback"] = None
+            session["playback"] = session["source"] = None
+            session["live"] = False
             hub.reset()
         threading.Thread(target=run_stream, args=(url, stop), daemon=True).start()
 
-    def set_playing(on):
-        pb = session["playback"]
+    def num(v):
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+    def player_report(body):
+        """The main page's player, twice a second: where it is, and whether it plays."""
+        pb, stop = session["playback"], session["stop"]
+        if not stop:
+            return
+        if not body.get("player"):
+            if pb:
+                pb.update(None, False, 1, None)
+            return hub.publish({"type": "clock", "mode": "free"})
+        playing, now = bool(body.get("playing")), time.time()
         if pb:
-            pb.set_playing(on)
+            pb.update(num(body.get("time")) or 0.0, playing, num(body.get("rate")) or 1.0, num(body.get("duration")))
+            hub.publish(pb.clock())
+        elif session["live"]:
+            behind = num(body.get("behind"))
+            if behind is None or not 0 <= behind < 600:
+                return hub.publish({"type": "clock", "mode": "free"})
+            # The player is `behind` seconds behind the edge, which is where our audio comes from.
+            hub.publish({"type": "clock", "mode": "live", "pos": round(now - behind + LIVE_FUDGE, 3), "now": now,
+                         "playing": playing, "rate": 1.0, "seg": 0, "behind": round(behind, 1)})
 
     def stop_stream(text="page closed \u2014 paste a link to start again"):
         """The page is gone or the user pressed Stop: stop the engine so Soniox stops charging."""
@@ -516,7 +689,7 @@ def main():
             if not stop:
                 return
             session["stop"] = None
-            session["playback"] = None
+            session["playback"] = session["source"] = None
         stop.set()  # ends ffmpeg and the engine for this stream
         log("Stopping the stream.")
         hub.publish({"type": "status", "text": text})
@@ -544,13 +717,27 @@ def main():
         status = lambda text: publish({"type": "status", "text": text})
         logged = set()
 
-        def emit(line_id, ja, en, final, stream_time, delay, first_seen):
+        def emit(line_id, ja, en, final, stream_time, delay, first_seen, end=None):
             parts, romaji = annotate(ja)
-            publish({"type": "line", "id": line_id, "ja": ja, "en": en, "parts": parts, "romaji": romaji,
-                     "final": final, "stream_time": round(stream_time, 2), "delay": delay,
-                     "first_seen": first_seen or time.time()})
+            ev = {"type": "line", "id": line_id, "ja": ja, "en": en, "parts": parts, "romaji": romaji,
+                  "final": final, "stream_time": round(stream_time, 2), "delay": delay,
+                  "first_seen": first_seen or time.time(), "seg": 0}
+            src = session["source"] if session["stop"] is stop else None
+            end = stream_time if end is None else end
+            if isinstance(src, Playback):  # timed in video seconds, against the player
+                (t, ev["seg"]), (t_end, _) = src.media_at(stream_time), src.media_at(end)
+                ev["stream_time"] = round(t, 2)
+            elif src:  # timed by when its audio went to the engine (live edge), or shown as it comes
+                t, t_end = src.wall_at(stream_time), src.wall_at(end)
+            else:
+                t = t_end = None
+            ev["t"] = None if t is None else round(t, 3)
+            ev["t_end"] = None if t_end is None else round(max(t_end, t), 3)
+            publish(ev)
             if final and line_id not in logged and not stop.is_set():
                 logged.add(line_id)
+                if isinstance(src, Playback):
+                    src.note_latency(delay)
                 log(f"#{line_id}{f' [{delay}s behind]' if delay is not None else ''} {ja} | {en}")
 
         log(f"Starting: {url}")
@@ -564,7 +751,8 @@ def main():
             except (ValueError, psutil.Error):
                 return status("error: that program has closed, pick it again")
             publish({"type": "meta", "title": name, "video_id": None, "live": False, "app": True})
-            audio = app_audio.open_capture(pid, stop)
+            publish({"type": "clock", "mode": "free"})  # heard as it's captured: show lines as soon as they're ready
+            audio = session["source"] = Source(app_audio.open_capture(pid, stop), stop)
             try:
                 if args.engine == "soniox":
                     engine.run(args, key, audio, emit, status, log, stop)
@@ -586,29 +774,36 @@ def main():
                 log(f"Couldn't get the stream from YouTube: {e}")
                 log("Check the link, and update yt-dlp: python3 -m pip install -U yt-dlp")
                 return
-            realtime = realtime or not live
-            if not live:  # a video: follow the page's play/pause (set up before the page embeds it)
+            if stop.is_set():
+                return
+            if not live:  # a video: the audio follows the page's player (set up before the page embeds it)
+                pb = Playback(stop, lambda pos: start_ffmpeg(src, headers, start=pos),
+                              lead=3.0 if args.engine == "soniox" else 6.0)
                 with session_lock:
                     if session["stop"] is stop:
-                        session["playback"] = Playback(stop)
+                        session["playback"] = session["source"] = pb
+            else:
+                session["live"] = True
             publish({"type": "meta", "title": title, "video_id": vid, "live": live})
         if stop.is_set():
             return
-        proc = start_ffmpeg(src, headers, live, realtime)
-        audio = proc.stdout
         pb = session["playback"]
         if pb and pb.stop is stop:
-            pb.f = proc.stdout
-            audio = pb
+            audio, kill = pb, pb.close
+        else:
+            proc = start_ffmpeg(src, headers, live, realtime)
+            audio, kill = Source(proc.stdout, stop, realtime=args.engine == "soniox" or realtime or live), proc.kill
+            session["source"] = audio
+            publish({"type": "clock", "mode": "free"})  # live: the page's player report takes over from here
         # Killing ffmpeg ends the audio, which makes the engine wind down.
-        threading.Thread(target=lambda: (stop.wait(), proc.kill()), daemon=True).start()
+        threading.Thread(target=lambda: (stop.wait(), kill()), daemon=True).start()
         try:
             if args.engine == "soniox":
                 engine.run(args, key, audio, emit, status, log, stop)
             else:
                 engine.run(args, audio, emit, status, log, stop, CACHE)
         finally:
-            proc.kill()
+            kill()
         if stop.is_set():
             return
         if "rejected the API key" in hub.status["text"]:
@@ -619,7 +814,7 @@ def main():
         log("Done. Paste another link on the page, or press Ctrl+C to quit.")
 
     config = {"engine": args.engine, "desktop": args.app, "programs": sys.platform == "win32", "english_only": args.engine == "whisper" and args.english_only}
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(hub, config, start, set_playing, stop_stream))
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(hub, config, start, player_report, stop_stream))
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=watch_page, daemon=True).start()

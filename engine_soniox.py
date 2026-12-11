@@ -38,7 +38,7 @@ class Assembler:
         self.next_id += 1
         self.lines[i] = {"ja": "", "en": "", "ja_p": "", "en_p": "", "closed": False,
                          "en_done": False, "translatable": False,
-                         "start_ms": None, "end_ms": None, "first_seen": None}
+                         "start_ms": None, "start_final": None, "end_ms": None, "first_seen": None}
         return i
 
     def feed(self, tokens, offset_ms=0):
@@ -57,6 +57,13 @@ class Assembler:
                 if t.get("is_final", True):
                     self._close_ja(changed)
                 continue
+            if not is_tr and t.get("start_ms") is not None:
+                ln = self.lines[self.ja_idx]
+                # Set from the first word heard, even a provisional one, so a line has its time
+                # (and the page can place it against the video) as soon as it appears.
+                if ln["start_ms"] is None or (t.get("is_final") and ln["start_final"] is False):
+                    ln["start_ms"] = t["start_ms"] + offset_ms
+                    ln["start_final"] = bool(t.get("is_final"))
             if not t.get("is_final"):
                 i = self.en_idx if is_tr else self.ja_idx
                 self.lines[i]["en_p" if is_tr else "ja_p"] += text
@@ -76,8 +83,6 @@ class Assembler:
                 # will ever arrive for it, and it must not hold up the next line's English.
                 if t.get("translation_status") != "none":
                     line["translatable"] = True
-                if line["start_ms"] is None and t.get("start_ms") is not None:
-                    line["start_ms"] = t["start_ms"] + offset_ms
                 if t.get("end_ms") is not None:
                     line["end_ms"] = t["end_ms"] + offset_ms
                 changed.add(self.ja_idx)
@@ -129,8 +134,13 @@ class Assembler:
 def run(args, key, audio, emit, status, log, stop):
     """Stream `audio` (a file-like object of 16 kHz s16le PCM) to Soniox until it ends.
 
-    emit(line_id, ja, en, final, stream_time, delay, first_seen) is called for every change.
+    emit(line_id, ja, en, final, stream_time, delay, first_seen, end=...) is called for every change.
+    stream_time and end are seconds of audio since the start; delay is how long after its last
+    audio went out the line arrived. An `audio` with `paced` set paces itself, and its wall_at(sec)
+    says when the audio at `sec` was handed over.
     """
+    paced = getattr(audio, "paced", False)
+    wall_at = getattr(audio, "wall_at", None)
     asm = Assembler()
     sent_bytes = 0          # audio bytes sent over all sessions
     t0 = None               # wall-clock time when the first byte was sent
@@ -193,9 +203,10 @@ def run(args, key, audio, emit, status, log, stop):
                         return
                     if t0 is None:
                         t0 = time.time()
-                    # Never run ahead of real time (live HLS arrives in bursts).
+                    # Never run ahead of real time (live HLS arrives in bursts), unless the source paces
+                    # itself (a video sent a few seconds ahead of its player).
                     ahead = (sent_bytes / BYTES_PER_SEC) - (time.time() - t0)
-                    if ahead > 0.5:
+                    if ahead > 0.5 and not paced:
                         time.sleep(ahead - 0.5)
                     ws.send(data)
                     sent_bytes += len(data)
@@ -223,8 +234,10 @@ def run(args, key, audio, emit, status, log, stop):
                     final = asm.is_final(i)
                     delay = None
                     if line["closed"] and line["end_ms"] is not None and t0:
-                        delay = round(time.time() - (t0 + line["end_ms"] / 1000), 2)
-                    emit(i, ja, en, final, (line["start_ms"] or 0) / 1000, delay, line["first_seen"])
+                        sent = wall_at(line["end_ms"] / 1000) if wall_at else t0 + line["end_ms"] / 1000
+                        delay = round(time.time() - sent, 2) if sent else None
+                    end = (line["end_ms"] if line["end_ms"] is not None else line["start_ms"] or 0) / 1000
+                    emit(i, ja, en, final, (line["start_ms"] or 0) / 1000, delay, line["first_seen"], end=end)
                 if msg.get("finished"):
                     break
         except ConnectionClosed as e:
@@ -257,4 +270,5 @@ def run(args, key, audio, emit, status, log, stop):
     for i in asm.close_all():
         ja, en = asm.text(i)
         line = asm.lines[i]
-        emit(i, ja, en, True, (line["start_ms"] or 0) / 1000, None, line["first_seen"])
+        end = (line["end_ms"] if line["end_ms"] is not None else line["start_ms"] or 0) / 1000
+        emit(i, ja, en, True, (line["start_ms"] or 0) / 1000, None, line["first_seen"], end=end)
