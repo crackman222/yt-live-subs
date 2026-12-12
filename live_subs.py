@@ -2,7 +2,8 @@
 """Live YouTube subtitles: Japanese speech -> Japanese (with furigana/romaji) + English.
 
   yt-dlp finds the stream's audio -> ffmpeg turns it into 16 kHz mono PCM
-  -> engine: Soniox real-time translation (default) or offline Whisper
+  -> engine: Soniox real-time translation (default), or local mode:
+     Japanese ASR (Whisper / Kotoba-Whisper) + a local LLM for the English (translate_llm.py)
   -> local web page that shows the subtitles live (Server-Sent Events).
 """
 
@@ -619,15 +620,33 @@ def main():
     g = p.add_argument_group("Whisper (offline)")
     g.add_argument("--model", default="small", choices=["tiny", "base", "small", "medium", "large-v1", "large-v2", "large-v3", "turbo"])
     g.add_argument("--model-dir", help="Whisper model folder, faster-whisper (model.bin) or an Optimum/Transformers.js ONNX export, "
-                   "e.g. Kotoba-Whisper (Japanese only, no English line); overrides --model")
-    g.add_argument("--english-only", action="store_true", help="skip the Japanese line (about 2x faster)")
+                   "e.g. Kotoba-Whisper (Japanese only: add --llm for the English line); overrides --model")
+    g.add_argument("--english-only", action="store_true", help="skip the Japanese line (about 2x faster; not with --llm)")
+    g.add_argument("--device", choices=["cpu", "cuda", "dml"], default="cpu",
+                   help="where --model-dir runs: cpu, cuda (NVIDIA GPU), or dml (DirectML, ONNX models on Windows)")
     g.add_argument("--threads", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     g.add_argument("--max-segment", type=float, default=8.0, help="longest speech chunk in seconds")
     g.add_argument("--min-silence", type=float, default=0.35, help="pause (s) that ends a chunk")
+    g = p.add_argument_group("Local LLM translation (Whisper engine)")
+    g.add_argument("--llm", metavar="MODEL", help="translate the Japanese lines with this LLM, e.g. qwen3:4b in Ollama")
+    g.add_argument("--llm-url", default=os.environ.get("LLM_URL", "http://127.0.0.1:11434"),
+                   help="Ollama (default http://127.0.0.1:11434) or an OpenAI-compatible server ending in /v1, "
+                        "e.g. http://127.0.0.1:8080/v1 for llama-server")
+    g.add_argument("--llm-api", choices=["auto", "ollama", "openai"], default="auto",
+                   help="auto: openai if the URL ends in /v1, otherwise ollama")
+    g.add_argument("--llm-key", default=os.environ.get("LLM_API_KEY"), help="API key, if the server needs one (or set LLM_API_KEY)")
+    g.add_argument("--llm-context", type=int, default=3, help="earlier lines sent along for context (default 3)")
+    g.add_argument("--llm-gpu", action="store_true",
+                   help="let Ollama use the GPU too (default: CPU only, so the GPU stays free for Whisper)")
     args = p.parse_args()
 
     if not shutil.which("ffmpeg"):
         sys.exit("ffmpeg is not installed or not on PATH. See README.md.")
+
+    if args.llm:
+        args.engine = "whisper"  # --llm means local mode: Soniox translates by itself
+    if args.llm and args.english_only:
+        sys.exit("--llm translates the Japanese line, so it can't be used with --english-only.")
 
     key = None
     if args.engine == "soniox":
@@ -717,7 +736,8 @@ def main():
         status = lambda text: publish({"type": "status", "text": text})
         logged = set()
 
-        def emit(line_id, ja, en, final, stream_time, delay, first_seen, end=None):
+        def emit(line_id, ja, en, final, stream_time, delay, first_seen, end=None, translating=False):
+            """translating: the Japanese is final but the LLM hasn't written the English yet."""
             parts, romaji = annotate(ja)
             ev = {"type": "line", "id": line_id, "ja": ja, "en": en, "parts": parts, "romaji": romaji,
                   "final": final, "stream_time": round(stream_time, 2), "delay": delay,
@@ -734,7 +754,7 @@ def main():
             ev["t"] = None if t is None else round(t, 3)
             ev["t_end"] = None if t_end is None else round(max(t_end, t), 3)
             publish(ev)
-            if final and line_id not in logged and not stop.is_set():
+            if final and not translating and line_id not in logged and not stop.is_set():
                 logged.add(line_id)
                 if isinstance(src, Playback):
                     src.note_latency(delay)
@@ -813,7 +833,8 @@ def main():
             status("stream ended")
         log("Done. Paste another link on the page, or press Ctrl+C to quit.")
 
-    config = {"engine": args.engine, "desktop": args.app, "programs": sys.platform == "win32", "english_only": args.engine == "whisper" and args.english_only}
+    config = {"engine": args.engine, "desktop": args.app, "programs": sys.platform == "win32", "english_only": args.engine == "whisper" and args.english_only,
+              "llm": args.llm if args.engine == "whisper" else None}
     server = ThreadingHTTPServer((args.host, args.port), make_handler(hub, config, start, player_report, stop_stream))
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()

@@ -22,3 +22,5 @@ test_playback.py
 
 .agents/
 .claude/
+
+llm_test.py

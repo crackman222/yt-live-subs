@@ -429,11 +429,11 @@ const statusLabel = text => (STATUS.find(([re]) => re.test(text)) || [, text])[1
 // Running time and estimated cost while the paid engine listens.
 // ponytail: counts time in the "listening" state on this page, so a reload mid-stream restarts the count.
 const RATE_PER_HOUR = 0.18;
-let engine = null, listenMs = 0, listenSince = 0, streamTitle = '';
+let llm = null, engine = null, listenMs = 0, listenSince = 0, streamTitle = '';
 function showEngine() {
   if (!engine) return;
   const ms = listenMs + (listenSince ? Date.now() - listenSince : 0);
-  if (engine !== 'soniox') $('engine').textContent = 'Whisper · offline, free';
+  if (engine !== 'soniox') $('engine').textContent = llm ? `Local · Whisper + ${llm}` : 'Whisper · offline, free';
   else if (!ms) $('engine').textContent = `Soniox · about $${RATE_PER_HOUR.toFixed(2)}/h`;
   else $('engine').textContent = `Soniox · ${fmt(ms / 1000)} · ~$${(ms / 3600000 * RATE_PER_HOUR).toFixed(2)}`;
 }
@@ -498,7 +498,7 @@ function handle(ev) {
 }
 
 fetch('/config').then(r => r.json()).then(c => {
-  engine = c.engine;
+  engine = c.engine; llm = c.llm || null;
   showEngine();
   $('engine').hidden = false;
   $('costNote').hidden = c.engine !== 'soniox';

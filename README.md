@@ -100,7 +100,14 @@ Anyone on your network can open the page and start streams, and Soniox charges g
 | `--no-browser` | off | Don't open the page automatically. |
 | `--model small` | small | Whisper engine only: which model to use. See [Offline models](#offline-models). |
 | `--model-dir PATH` | none | Whisper engine only: load a Whisper ONNX export from a folder instead, such as Kotoba-Whisper. Japanese only. See [Local mode](#local-mode-free-offline). |
-| `--english-only` | off | Whisper engine only: skip the Japanese line, about 2x faster. |
+| `--english-only` | off | Whisper engine only: skip the Japanese line, about 2x faster. Not with `--llm`. |
+| `--device cpu/cuda/dml` | `cpu` | Where the `--model-dir` model runs. `cuda` = NVIDIA GPU (faster-whisper or ONNX), `dml` = DirectML (ONNX models on Windows, any DirectX 12 GPU). See [Run Whisper on the GPU](#run-whisper-on-the-gpu). |
+| `--llm MODEL` | none | Local mode: translate the Japanese lines with this LLM, for example `qwen3:4b`. Turns on the Whisper engine. See [Local mode](#local-mode-free-offline). |
+| `--llm-url URL` | `http://127.0.0.1:11434` | The LLM server. Ollama's address, or any OpenAI-compatible server whose URL ends in `/v1` (llama.cpp's `llama-server`, LM Studio, vLLM, a cloud API). Also `LLM_URL`. |
+| `--llm-api auto/ollama/openai` | `auto` | Which API to speak. `auto` picks `openai` when the URL ends in `/v1`, otherwise `ollama`. |
+| `--llm-key KEY` | none | API key, if the server needs one. Also `LLM_API_KEY` (or put it in `.env`). |
+| `--llm-context N` | 3 | How many earlier lines (with their translations) are sent along, so names and topics stay consistent. |
+| `--llm-gpu` | off | Let Ollama use the GPU too. Off by default, so the LLM stays on the CPU and the GPU is free for Whisper. |
 
 ## Local mode (free, offline)
 
@@ -111,17 +118,48 @@ Local mode needs two models on your computer:
 
 Doing it in two steps is usually more accurate than a small all-in-one model such as Whisper `small` with its built-in translation: a Japanese-only ASR model writes a cleaner transcript, and an LLM writes more natural English than Whisper's translate mode. The cost is extra delay, because each sentence is recognised first and then translated. Soniox still does both in one step, with less delay, in the cloud.
 
-**Status:** the Japanese ASR part works now. The LLM translation step isn't built yet, so with Kotoba-Whisper the English line stays empty. Without `--model-dir`, the Whisper engine still uses Whisper's own translation as before.
+In short: **local mode = Japanese ASR + local LLM.** The Japanese line shows as soon as it's recognised (with furigana and romaji, which you can toggle as usual), and the English fills in a moment later when the LLM has translated it. Without `--llm`, the Whisper engine still uses Whisper's own translation as before, and Kotoba-Whisper gives Japanese only.
+
+### Quick start (Kotoba-Whisper on the GPU + Qwen3 on the CPU)
+
+This is the setup that fits a laptop like an i7-1165G7 with 16 GB of RAM and a 2 GB MX450: Whisper uses the GPU, the LLM uses the CPU and RAM, so they don't fight over the same chip.
+
+1. Install [Ollama](https://ollama.com/download). To keep its models off a full C: drive, first set `OLLAMA_MODELS` to a folder on D: (Windows: Settings > System > About > Advanced system settings > Environment Variables, add `OLLAMA_MODELS` = `D:\ollama\models`), then restart Ollama.
+2. Download the translation model: `ollama pull qwen3:4b` (about 2.5 GB). `qwen3:8b` (about 5 GB) translates a bit better but is roughly twice as slow on a laptop CPU.
+3. Download Kotoba-Whisper as in [Kotoba-Whisper (faster-whisper)](#kotoba-whisper-faster-whisper-recommended) below, and set up the GPU as in [Run Whisper on the GPU](#run-whisper-on-the-gpu).
+4. Run:
+   ```
+   python live_subs.py --model-dir D:\HF\kotoba-whisper-v2.0-faster --device cuda --llm qwen3:4b
+   ```
+   (`--llm` switches to local mode by itself, so `--engine whisper` isn't needed.) Leave out `--device cuda` to run Whisper on the CPU, which is slower and shares the CPU with the LLM.
+
+The page's engine label shows `Local · Whisper + qwen3:4b`. While a line is waiting for its English, the English slot shows a faded `…`.
+
+**How translation works.** Each finished Japanese line goes to the LLM with the last few lines and their translations, so names and the topic stay consistent. Qwen3's "thinking" is turned off, because it would add seconds per line for no benefit here. If the LLM can't keep up during nonstop speech, the oldest waiting lines are shown without English (the terminal says so) instead of letting the subtitles drift further and further behind; a smaller model fixes that. For normal videos the automatic timing measures the full delay (recognition plus translation) and plays the video that much behind the audio, so lines still appear on time.
+
+**Other models and servers.** Any instruction-following model works, since the prompt is plain: try `gemma3:4b`, `qwen2.5:3b`, or a Japanese-tuned model. Any OpenAI-compatible server works too, for example llama.cpp:
+```
+llama-server -m D:\models\Qwen3-4B-Q4_K_M.gguf --port 8080
+python live_subs.py --model-dir D:\HF\kotoba-whisper-v2.0-faster --llm qwen3 --llm-url http://127.0.0.1:8080/v1
+```
+For a cloud API, pass its `/v1` URL and put the key in `LLM_API_KEY`. That isn't offline any more, but it's still separate from Soniox.
+
+**Status:** the translation step was tested here against a stand-in server that speaks Ollama's and the OpenAI API; it hasn't run with a real Qwen3 model yet, and the GPU options haven't run on a real GPU yet.
 
 ### Kotoba-Whisper (faster-whisper, recommended)
 
-kotoba-tech publishes an official [faster-whisper version](https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0-faster) (1.5 GB). It runs on the CPU with int8.
+kotoba-tech publishes an official [faster-whisper version](https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0-faster) (1.5 GB). It runs on the CPU with int8, or on an NVIDIA GPU with `--device cuda`.
 
 1. `python -m pip install -r requirements-offline.txt`
 2. `hf download kotoba-tech/kotoba-whisper-v2.0-faster --local-dir D:\HF\kotoba-whisper-v2.0-faster`
 3. `python live_subs.py --engine whisper --model-dir D:\HF\kotoba-whisper-v2.0-faster`
 
 `--model-dir` picks faster-whisper when the folder has a `model.bin`, and ONNX otherwise.
+
+### Run Whisper on the GPU
+
+- **faster-whisper on an NVIDIA GPU (`--device cuda`):** install NVIDIA's runtime libraries with `python -m pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"` (about 1 GB, so check you have room; on Windows the app finds them by itself). It runs with `int8_float16`, which keeps Kotoba-Whisper under about 1 GB of video memory, so it fits a 2 GB card. A recent NVIDIA driver is needed.
+- **ONNX models:** `--device cuda` needs `onnxruntime-gpu` instead of `onnxruntime`; `--device dml` needs `onnxruntime-directml` (Windows, works with any DirectX 12 GPU and needs no CUDA install). Install only one onnxruntime package at a time. If the GPU provider isn't available, it falls back to the CPU and says so.
 
 ### Kotoba-Whisper (ONNX)
 
@@ -156,7 +194,7 @@ The models are OpenAI's Whisper weights converted to ONNX by the [sherpa-onnx](h
 
 ## What to expect
 
-- **Delay:** with Soniox, words show up while they're spoken and each sentence's English usually lands within a second or two of the sentence ending (Soniox waits for a pause before it finalizes). The offline Whisper engine shows each sentence about 3 to 4 seconds after it ends, all at once (longer with Kotoba-Whisper on a laptop CPU).
+- **Delay:** with Soniox, words show up while they're spoken and each sentence's English usually lands within a second or two of the sentence ending (Soniox waits for a pause before it finalizes). The offline Whisper engine shows each sentence about 3 to 4 seconds after it ends, all at once (longer with Kotoba-Whisper on a laptop CPU). In local mode with `--llm`, the Japanese shows at that point and the English follows a few seconds later, depending on the LLM's size and your CPU.
 - **Furigana and romaji** are generated on your computer by pykakasi from the Japanese text. They're right for most words but can pick the wrong reading for names and some kanji with several readings. Long vowels are written as spelled in kana (とうきょう → toukyou).
 - **Wrong key:** the page shows "Soniox rejected the API key" and the saved key is deleted, so the next run asks again.
 - **Can't find the stream:** YouTube changes often. Update with `python3 -m pip install -U yt-dlp`.

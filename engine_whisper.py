@@ -99,11 +99,14 @@ def clean(text):
 
 
 class Recognizers:
-    def __init__(self, files, source, threads, english_only):
+    def __init__(self, files, source, threads, english_only, transcribe_only=False):
         enc, dec, tok = (str(files[k]) for k in ("encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt"))
         mk = lambda task: sherpa_onnx.OfflineRecognizer.from_whisper(
             enc, dec, tok, language=source, task=task, num_threads=threads)
-        self.jobs = [("en", mk("translate"))] + ([] if english_only else [("ja", mk("transcribe"))])
+        if transcribe_only:  # an LLM writes the English
+            self.jobs = [("ja", mk("transcribe"))]
+        else:
+            self.jobs = [("en", mk("translate"))] + ([] if english_only else [("ja", mk("transcribe"))])
 
     def __call__(self, audio):
         out = {}
@@ -138,7 +141,7 @@ class HFWhisper:
     """A Whisper exported with Optimum / for Transformers.js (encoder_model + decoder_model_merged),
     e.g. Kotoba-Whisper. Transcribes only: Kotoba-Whisper cannot translate, so English stays empty."""
 
-    def __init__(self, folder, source, threads):
+    def __init__(self, folder, source, threads, device="cpu"):
         import onnxruntime as ort
         from tokenizers import Tokenizer
 
@@ -146,8 +149,13 @@ class HFWhisper:
         pick = lambda stem: next(p for p in (d / "onnx" / f"{stem}_quantized.onnx", d / "onnx" / f"{stem}.onnx") if p.exists())
         o = ort.SessionOptions()
         o.intra_op_num_threads = threads
-        self.enc = ort.InferenceSession(str(pick("encoder_model")), o, providers=["CPUExecutionProvider"])
-        self.dec = ort.InferenceSession(str(pick("decoder_model_merged")), o, providers=["CPUExecutionProvider"])
+        # cuda needs onnxruntime-gpu; dml (any DirectX 12 GPU on Windows) needs onnxruntime-directml
+        want = {"cuda": "CUDAExecutionProvider", "dml": "DmlExecutionProvider"}.get(device)
+        providers = ([want] if want in ort.get_available_providers() else []) + ["CPUExecutionProvider"]
+        if want and want not in providers:
+            print(f"{want} isn't available in this onnxruntime, using the CPU", flush=True)
+        self.enc = ort.InferenceSession(str(pick("encoder_model")), o, providers=providers)
+        self.dec = ort.InferenceSession(str(pick("decoder_model_merged")), o, providers=providers)
         self.tok = Tokenizer.from_file(str(d / "tokenizer.json"))
         n_mels = self.enc.get_inputs()[0].shape[1]
         self.mel = _mel_filters(n_mels)
@@ -188,11 +196,15 @@ class FasterWhisper:
     """A CTranslate2 (faster-whisper) model folder, e.g. kotoba-tech/kotoba-whisper-v2.0-faster.
     Transcribes only, like HFWhisper."""
 
-    def __init__(self, folder, source, threads):
+    def __init__(self, folder, source, threads, device="cpu"):
+        if device == "cuda":
+            _add_nvidia_dlls()
         from faster_whisper import WhisperModel
 
-        # shortcut: CPU int8 only; CUDA needs cuBLAS/cuDNN DLLs, add a device option if that's set up
-        self.model = WhisperModel(str(folder), device="cpu", compute_type="int8", cpu_threads=threads)
+        # On an NVIDIA GPU, int8_float16 keeps Kotoba-Whisper under ~1 GB of video memory.
+        compute = "int8_float16" if device == "cuda" else "int8"
+        self.model = WhisperModel(str(folder), device="cuda" if device == "cuda" else "cpu",
+                                  compute_type=compute, cpu_threads=threads)
         self.source = source
 
     def __call__(self, audio):
@@ -201,15 +213,59 @@ class FasterWhisper:
         return clean("".join(s.text for s in segs)), ""
 
 
+def _add_nvidia_dlls():
+    """On Windows, let CTranslate2 find cuBLAS/cuDNN installed with pip (nvidia-cublas-cu12, nvidia-cudnn-cu12)."""
+    if os.name != "nt":
+        return
+    try:
+        import nvidia
+    except ImportError:
+        return
+    for root in nvidia.__path__:
+        for bin_dir in Path(root).glob("*/bin"):
+            os.add_dll_directory(str(bin_dir))
+            os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ["PATH"]
+
+
+def make_translator(args, log):
+    """The local LLM that writes the English line, or None when --llm isn't set."""
+    if not getattr(args, "llm", None):
+        return None
+    from translate_llm import LLMTranslator
+
+    tr = LLMTranslator(args.llm, url=args.llm_url, api=args.llm_api, key=args.llm_key, source=args.source,
+                       target=args.target, context=args.llm_context, gpu=args.llm_gpu, log=log)
+    problem = tr.check()
+    if problem:
+        log(f"Translation: {problem}")
+    log(f"Translating with {args.llm} ({tr.api} at {tr.base}{', CPU only' if tr.api == 'ollama' and not args.llm_gpu else ''})")
+    return tr
+
+
 def run(args, audio, emit, status, log, stop, cache):
+    for k, v in (("model_dir", None), ("device", "cpu"), ("llm", None)):  # callers with older options (overlay.py)
+        if not hasattr(args, k):
+            setattr(args, k, v)
     vad_path, files = ensure_models(None if args.model_dir else args.model, cache, log)
     if args.model_dir:
         log(f"Loading {args.model_dir} ...")
         kind = FasterWhisper if (Path(args.model_dir) / "model.bin").exists() else HFWhisper
-        recog = kind(args.model_dir, args.source, args.threads)
+        recog = kind(args.model_dir, args.source, args.threads, args.device)
     else:
         log(f"Loading Whisper {args.model} ...")
-        recog = Recognizers(files, args.source, args.threads, args.english_only)
+        recog = Recognizers(files, args.source, args.threads, args.english_only, transcribe_only=bool(args.llm))
+
+    translator = make_translator(args, log)
+    tq = None
+    if translator:
+        from translate_llm import TranslationQueue
+
+        def translated(job, en, took):
+            n, ja, start, end, cut_at = job
+            if not stop.is_set():
+                emit(n, ja, en, True, start, round(time.time() - cut_at + args.min_silence, 2), cut_at, end=end)
+
+        tq = TranslationQueue(translator, translated, log)
 
     vcfg = sherpa_onnx.VadModelConfig()
     vcfg.silero_vad.model = str(vad_path)
@@ -238,7 +294,12 @@ def run(args, audio, emit, status, log, stop, cache):
                 samples = np.concatenate([samples, np.zeros(SAMPLE_RATE // 5, np.float32), nxt[0]])
                 end = nxt[1] + len(nxt[0]) / SAMPLE_RATE
             ja, en = recog(samples)
-            if ja or en:
+            if tq and ja:
+                n += 1
+                # Show the Japanese now; the English follows when the LLM is done (same line id).
+                emit(n, ja, "", True, start, None, time.time(), end=end, translating=True)
+                tq.put(ja, (n, ja, start, end, cut_at))
+            elif ja or en:
                 n += 1
                 emit(n, ja, en, True, start, round(time.time() - cut_at + args.min_silence, 2), time.time(), end=end)
 
@@ -264,3 +325,5 @@ def run(args, audio, emit, status, log, stop, cache):
     finally:
         segments.put(None)
         th.join()
+        if tq:
+            tq.close(wait=not stop.is_set())  # stream ended by itself: finish the last lines
