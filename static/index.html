@@ -45,6 +45,7 @@
   .res:last-child { border-bottom: 0; }
   .res:hover, .res:focus { background: color-mix(in srgb, var(--accent) 9%, transparent); }
   .res:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }  /* inset: the list clips outside outlines */
+  .res img.icon { width: 32px; height: 32px; background: none; border-radius: 0; }
   .res img { width: 80px; height: 45px; flex: none; object-fit: cover; border-radius: 4px; background: var(--bg); }
   .res .txt { flex: 1; min-width: 0; }
   .res .pill { flex: none; }
@@ -88,7 +89,8 @@
   .stage .empty h2 { margin: 0; font-size: 20px; font-weight: 650; color: #fff; }
   .stage .empty p { margin: 0; max-width: 46ch; font-size: 14px; }
   @media (max-width: 900px) { .stage .empty h2, .stage .empty p:last-child { display: none; } .stage .empty { gap: 8px; } }
-  .subs.sample { position: static; transform: none; width: auto; margin-top: 4px; }
+  .subs.sample { position: static; transform: none; width: auto; margin-top: 4px; max-height: none; overflow: visible; max-width: 100%; }
+  .stage .empty { overflow: auto; place-content: safe center; }
   .stage .hint { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); max-width: 92%; padding: 4px 10px;
                  border-radius: 6px; background: var(--sub-bg); color: #fff; font-size: 13px; text-align: center; pointer-events: none; }
   #log:empty::before { content: "Lines appear here as they are spoken."; display: block; padding: 12px; color: var(--dim); font-size: 13px; }
@@ -222,7 +224,7 @@
         <p class="hint-line">Readings and translation are automatic and can be wrong.</p>
       </div>
       <div class="row main">
-        <label class="range" title="Double-click to reset">Size <span id="sizeVal">24</span>
+        <label class="range" title="Double-click to reset">Subtitle Size <span id="sizeVal">24</span>
           <input type="range" id="size" class="input w-full" min="14" max="44" value="24" data-default="24"></label>
         <p class="hint-line" id="lagNote" aria-live="polite"></p>
       </div>
@@ -252,19 +254,7 @@ const params = new URLSearchParams(location.search);
 if (params.get('mode') === 'overlay') document.body.classList.add('overlay');
 const clear = params.has('clear');  // inside the desktop app's see-through overlay window
 if (clear) document.documentElement.classList.add('clear');
-const desktop = () => window.pywebview && window.pywebview.api;
-// The overlay window takes the size of what it shows, so nothing but the subtitle box covers the screen.
-let fitted = '';
-function fitWindow() {
-  const el = $('ovHint').hidden ? $('subs') : $('ovHint');
-  const r = el.getBoundingClientRect(), w = Math.ceil(r.width), h = Math.ceil(r.height);
-  if (!w || !h || !desktop() || `${w}x${h}` === fitted) return;
-  fitted = `${w}x${h}`;
-  desktop().fit(w, h);
-}
-if (clear) { setInterval(fitWindow, 500); window.addEventListener('pywebviewready', fitWindow); }
-// The overlay window has no title bar: Esc closes it.
-document.addEventListener('keydown', e => { if (clear && e.key === 'Escape' && desktop()) desktop().close_overlay(); });
+const desktop = () => window.desktopApp;  // the desktop app (desktop_qt.py) adds this
 
 // What the stage shows before video or lines arrive: the first-run sample, "finding the stream", or nothing.
 function showStage(which, what) {
@@ -405,7 +395,6 @@ function renderOverlay() {
   if (newest && newest.final && (timed && newest.t_end != null ? pos - newest.t_end > 6 : now - newest.updated > 8000)) shown = [];
   const key = JSON.stringify(shown.map(l => [l.id, l.ja, l.en]));
   if (clear) $('ovHint').hidden = shown.length > 0;  // something to grab when no line is showing
-  if (clear) requestAnimationFrame(fitWindow);
   if (key === lastOverlay) return;
   lastOverlay = key;
   $('subs').replaceChildren(...shown.map((l, i) => {
@@ -597,7 +586,7 @@ function resultButton(v) {
   img.alt = ''; img.loading = 'lazy';
   if (v.thumbnail) img.src = v.thumbnail; else img.style.visibility = 'hidden';
   img.onerror = () => { img.style.visibility = 'hidden'; };
-  if (v.app) img.hidden = true;
+  if (v.app) img.classList.add('icon');
   const txt = document.createElement('span');
   txt.className = 'txt';
   const t = document.createElement('span');
@@ -799,7 +788,7 @@ $('apps').onclick = async () => {
   try {
     const r = await fetch('/programs');
     if (!r.ok) throw new Error();
-    const list = (await r.json()).map(p => ({ url: 'app:' + p.pid, title: p.title, channel: p.name, app: true }));
+    const list = (await r.json()).map(p => ({ url: 'app:' + p.pid, title: p.title, channel: p.name, app: true, thumbnail: '/icon?pid=' + p.pid }));
     results.replaceChildren(list.length ? section('Programs · pick the one playing the sound', false, list) : note('No programs with a window found.'));
   } catch { results.replaceChildren(note("Couldn't list programs.")); }
 };

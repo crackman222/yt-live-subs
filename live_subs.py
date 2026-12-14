@@ -480,6 +480,17 @@ def make_handler(hub, config, start, player_report, stop_stream):
                 import app_audio
                 progs = app_audio.programs() if sys.platform == "win32" else []
                 self._send(json.dumps(progs, ensure_ascii=False).encode(), "application/json")
+            elif path == "/icon":  # a program's icon for the picker: this computer only
+                if self.client_address[0] != "127.0.0.1" or sys.platform != "win32":
+                    return self._send(b"forbidden", "text/plain", 403)
+                import app_audio
+                try:
+                    png = app_audio.icon_png(int(parse_qs(parsed.query)["pid"][0]))
+                except (KeyError, ValueError):
+                    png = None
+                if not png:
+                    return self._send(b"none", "text/plain", 404)
+                self._send(png, "image/png")
             elif path == "/config":
                 self._send(json.dumps(config).encode(), "application/json")
             elif path == "/search":
@@ -550,48 +561,13 @@ def make_handler(hub, config, start, player_report, stop_stream):
 
 # ---------------------------------------------------------------- desktop window
 
-def run_desktop(page):
-    """The page in an app window, plus an always-on-top window with only the subtitles.
-
-    shortcut: the overlay window shrinks to fit the subtitle box instead of being see-through, because
-    pywebview's transparent=True still paints an opaque window on Windows (tested with 6.2.1) and a
-    color key doesn't cut through WebView2. Revisit if pywebview gets real transparency on WinForms.
-    """
+def run_desktop(page, hub):
+    """The page in an app window, plus a see-through, always-on-top window with only the subtitles (PySide6)."""
     try:
-        import webview
-    except ImportError:
-        sys.exit("The app window needs pywebview: pip install pywebview")
-    windows = {}
-
-    class Api:  # the page calls these as window.pywebview.api.*
-        def overlay(self):
-            if windows.get("overlay"):
-                return windows["overlay"].show()
-            scr = webview.screens[0]
-            w, h = min(1100, scr.width - 40), 260
-            ov = webview.create_window("Live Subtitles overlay", page + "?mode=overlay&clear=1", js_api=self,
-                                       width=w, height=h, x=(scr.width - w) // 2, y=scr.height - h - 70,
-                                       frameless=True, easy_drag=True, on_top=True, min_size=(20, 10),
-                                       background_color="#000000")
-            ov.events.closed += lambda: windows.pop("overlay", None)
-            windows["overlay"] = ov
-
-        def fit(self, w, h):
-            """Size the overlay to the subtitles, keeping its bottom centre where the user put it."""
-            ov = windows.get("overlay")
-            if ov:
-                cx, bottom = ov.x + ov.width / 2, ov.y + ov.height
-                ov.resize(int(w), int(h))
-                ov.move(round(cx - ov.width / 2), round(bottom - ov.height))  # Windows may round the size
-
-        def close_overlay(self):
-            if windows.get("overlay"):
-                windows["overlay"].destroy()
-
-    main_window = webview.create_window("Live Subtitles", page, js_api=Api(), width=1280, height=820, min_size=(480, 400))
-    # Closing the main window quits, overlay included.
-    main_window.events.closed += lambda: windows.get("overlay") and windows["overlay"].destroy()
-    webview.start()
+        import desktop_qt
+    except ImportError as e:
+        sys.exit(f"The app window needs PySide6: python -m pip install PySide6  ({e})")
+    desktop_qt.run(page, hub)
 
 
 # ---------------------------------------------------------------- main
@@ -612,7 +588,7 @@ def main():
     p.add_argument("--no-browser", action="store_true", help="don't open the subtitle page automatically")
     p.add_argument("--app", action="store_true",
                    help="open in its own window instead of the browser, with an always-on-top subtitle overlay "
-                        "(needs: pip install pywebview)")
+                        "(needs: pip install PySide6)")
     g = p.add_argument_group("Soniox")
     g.add_argument("--soniox-key", help="API key (or set SONIOX_API_KEY; otherwise you are asked once)")
     g.add_argument("--soniox-model", default="stt-rt-v6")
@@ -770,7 +746,7 @@ def main():
                 name = psutil.Process(pid).name()
             except (ValueError, psutil.Error):
                 return status("error: that program has closed, pick it again")
-            publish({"type": "meta", "title": name, "video_id": None, "live": False, "app": True})
+            publish({"type": "meta", "title": name, "video_id": None, "live": False, "app": True, "pid": pid})
             publish({"type": "clock", "mode": "free"})  # heard as it's captured: show lines as soon as they're ready
             audio = session["source"] = Source(app_audio.open_capture(pid, stop), stop)
             try:
@@ -851,7 +827,7 @@ def main():
         hub.publish({"type": "status", "text": "waiting for a link"})
         log("Paste a YouTube link on the page to start.")
     if args.app:
-        run_desktop(page)
+        run_desktop(page, hub)
         if session["stop"]:
             session["stop"].set()
         return

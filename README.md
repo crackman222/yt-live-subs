@@ -47,7 +47,16 @@ It also works on normal videos and local files, played at real speed: `python3 l
 
 ## App window: subtitles over any program (Windows)
 
-Double-click `start_app.bat` (or run `python live_subs.py --app`). The same page opens in its own window instead of the browser. Click **Listen to an app** and pick the program that's playing the sound, such as Chrome, a video player or a game. The app hears only that program (and its child processes, so every Chrome tab counts), and the subtitles show in a see-through window that stays on top of everything. Drag it to move it, press Esc on it to close it, and **Pop out subtitles** brings it back. Closing the program ends the subtitles.
+The app window needs PySide6 (Qt for Python, about 500 MB installed because it brings its own Chromium): `python -m pip install PySide6`. Then double-click `start_app.bat` (or run `python live_subs.py --app`).
+
+The same page opens in its own window instead of the browser, so YouTube links, search and the embedded player work as before. Click **Listen to an app** and pick the program that's playing the sound, such as Chrome, a video player or a game. The app hears only that program (and its child processes, so every Chrome tab counts), and the subtitles appear in a see-through window that stays on top of everything. It sits at the bottom of that program's window, moves when you move it and hides while it's minimized. **Pop out subtitles** opens the same overlay for a YouTube video playing in the app.
+
+The overlay:
+- **Drag** to move it (over a program's window, it remembers the spot relative to that window). **Double-click** puts it back in the default spot.
+- **Scroll** to change the text size, and **Ctrl+scroll** to change the width.
+- **Right-click** it, or the tray icon, for options: which layers show (日本語, furigana, romaji, English, previous line), a dark box or outlined text with no box, sticking to the program's window, lock, and hide. `J` `F` `R` `E` toggle layers while it has focus. The layer toggles are the same ones as on the main window, so changing one changes both.
+- **Ctrl+Alt+L** locks it: clicks go through to whatever is underneath. **Ctrl+Alt+H** (or Esc) hides it, and clicking the tray icon brings it back. Both shortcuts work anywhere.
+- Closing the main window quits the app. The app window keeps its own cookies, so you can sign in to YouTube inside it for members-only streams.
 
 It needs Windows 10 (build 20348) or Windows 11, and no browser extension. Since it hears the whole program, keep other sound in that program quiet while you watch. In the browser version, **Listen to an app** works too, but the subtitles stay on the page.
 

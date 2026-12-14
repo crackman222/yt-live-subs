@@ -187,6 +187,69 @@ def programs():
     return sorted(out, key=lambda x: x["name"].lower())
 
 
+def icon_png(pid):
+    """The program's icon as PNG bytes (its exe's first icon, usually 32x32), or None."""
+    import struct
+    import zlib
+    shell32, user32, gdi32 = ctypes.windll.shell32, ctypes.windll.user32, ctypes.windll.gdi32
+    shell32.ExtractIconExW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, ctypes.POINTER(wintypes.HICON), ctypes.POINTER(wintypes.HICON), wintypes.UINT]
+    user32.GetDC.restype = wintypes.HDC
+    user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    user32.GetIconInfo.argtypes = [wintypes.HICON, ctypes.c_void_p]
+    user32.DestroyIcon.argtypes = [wintypes.HICON]
+    gdi32.GetObjectW.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p]
+    gdi32.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT, ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]
+    gdi32.DeleteObject.argtypes = [wintypes.HANDLE]
+
+    class ICONINFO(ctypes.Structure):
+        _fields_ = [("fIcon", wintypes.BOOL), ("x", wintypes.DWORD), ("y", wintypes.DWORD),
+                    ("mask", wintypes.HBITMAP), ("color", wintypes.HBITMAP)]
+
+    class BITMAP(ctypes.Structure):
+        _fields_ = [("type", wintypes.LONG), ("w", wintypes.LONG), ("h", wintypes.LONG), ("wbytes", wintypes.LONG),
+                    ("planes", wintypes.WORD), ("bpp", wintypes.WORD), ("bits", ctypes.c_void_p)]
+
+    class BMIH(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("w", wintypes.LONG), ("h", wintypes.LONG), ("planes", wintypes.WORD),
+                    ("bpp", wintypes.WORD), ("comp", wintypes.DWORD), ("img", wintypes.DWORD), ("xp", wintypes.LONG),
+                    ("yp", wintypes.LONG), ("used", wintypes.DWORD), ("imp", wintypes.DWORD)]
+
+    try:
+        path = psutil.Process(pid).exe()
+    except psutil.Error:
+        return None
+    icon = wintypes.HICON()
+    if shell32.ExtractIconExW(path, 0, ctypes.byref(icon), None, 1) < 1 or not icon:
+        return None
+    info = ICONINFO()
+    try:
+        if not user32.GetIconInfo(icon, ctypes.byref(info)):
+            return None
+        bm = BITMAP()
+        gdi32.GetObjectW(info.color, ctypes.sizeof(bm), ctypes.byref(bm))
+        w, h = bm.w, bm.h
+        hdr = BMIH(ctypes.sizeof(BMIH), w, -h, 1, 32, 0)  # negative height: rows top-down
+        raw = (ctypes.c_ubyte * (w * h * 4))()
+        dc = user32.GetDC(None)
+        ok = gdi32.GetDIBits(dc, info.color, 0, h, raw, ctypes.byref(hdr), 0)
+        user32.ReleaseDC(None, dc)
+        if not ok:
+            return None
+        px = bytearray(raw)
+        if not any(px[3::4]):  # an old icon without alpha: show it opaque
+            px[3::4] = b"\xff" * (w * h)
+        px[0::4], px[2::4] = bytes(px[2::4]), bytes(px[0::4])  # BGRA -> RGBA
+        rows = b"".join(b"\0" + bytes(px[y * w * 4:(y + 1) * w * 4]) for y in range(h))
+        chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+        return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    finally:
+        for b in (info.color, info.mask):
+            if b:
+                gdi32.DeleteObject(b)
+        user32.DestroyIcon(icon)
+
+
 if __name__ == "__main__":  # self-check: list programs, then record 5 s from one: python app_audio.py <pid>
     import wave
     if len(sys.argv) < 2:
