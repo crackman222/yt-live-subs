@@ -170,6 +170,20 @@
   .clear .subs { gap: 0; }
   .clear .subs .box, .clear .stage .hint { border-radius: 0; }
   .clear .stage .hint { max-width: none; opacity: .8; }
+  /* Settings: speech service, translation model, API keys */
+  #settings { width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto; padding: 18px 20px;
+              color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  #settings::backdrop { background: rgba(0,0,0,.45); }
+  #settings h2 { margin: 0 0 4px; font-size: 16px; }
+  #settings h3 { margin: 18px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); }
+  #settings label { display: block; margin: 10px 0 3px; font-size: 13px; }
+  #settings .input, #settings select { width: 100%; }
+  #settings .keyrow { display: flex; gap: 6px; }
+  #settings .small { font-size: 12px; color: var(--dim); margin: 4px 0 0; }
+  #settings .small a { color: var(--accent-text); }
+  #settings .actions { display: flex; gap: 8px; justify-content: flex-end; align-items: center; margin-top: 18px; }
+  #setMsg { margin-right: auto; font-size: 13px; color: var(--dim); }
+  #setMsg.bad { color: var(--err-text); }
 </style>
 </head>
 <body>
@@ -190,9 +204,55 @@
     <span id="status" class="badge pill" data-variant="outline" role="status" aria-live="polite">Connecting…</span>
     <button type="button" id="stop" class="btn" data-variant="outline" data-size="sm" hidden><svg viewBox="0 0 10 10" aria-hidden="true"><rect width="10" height="10" rx="1.5"/></svg>Stop</button>
     <span id="engine" class="badge pill" data-variant="outline" hidden></span>
+    <button type="button" id="openSettings" class="btn" data-variant="outline" data-size="sm" title="Speech service, translation model and API keys">Settings</button>
     <span id="lag" class="badge pill warn" data-variant="outline" hidden></span>
   </div>
 </header>
+<dialog id="settings" aria-labelledby="setTitle">
+  <h2 id="setTitle">Settings</h2>
+  <p class="small">Changes apply the next time you press Start. API keys are saved on this computer only, in your user folder, and are never sent anywhere except to that service.</p>
+  <h3>Speech to text</h3>
+  <label for="spEngine">Service</label>
+  <select id="spEngine" class="input"></select>
+  <div id="spKeyBox">
+    <label for="spKey">API key</label>
+    <div class="keyrow">
+      <input id="spKey" class="input" type="password" autocomplete="off" spellcheck="false">
+      <button type="button" id="spForget" class="btn" data-variant="outline" data-size="sm">Forget</button>
+    </div>
+    <p class="small" id="spKeyNote"></p>
+  </div>
+  <div id="spRegionBox" hidden>
+    <label for="spRegion">Region of your Speech resource</label>
+    <input id="spRegion" class="input" type="text" placeholder="japaneast" autocomplete="off" spellcheck="false">
+  </div>
+  <div id="spModelBox" hidden>
+    <label for="spModel">Model</label>
+    <input id="spModel" class="input" type="text" autocomplete="off" spellcheck="false">
+  </div>
+  <p class="small" id="spNote"></p>
+  <div id="llmBox">
+    <h3 id="llmHead">Translation (writes the English line)</h3>
+    <label for="llmPreset">Provider</label>
+    <select id="llmPreset" class="input"></select>
+    <label for="llmModel">Model</label>
+    <input id="llmModel" class="input" type="text" autocomplete="off" spellcheck="false">
+    <div id="llmUrlBox"><label for="llmUrl">Server address</label>
+      <input id="llmUrl" class="input" type="text" autocomplete="off" spellcheck="false"></div>
+    <div id="llmKeyBox"><label for="llmKey">API key</label>
+      <div class="keyrow">
+        <input id="llmKey" class="input" type="password" autocomplete="off" spellcheck="false">
+        <button type="button" id="llmForget" class="btn" data-variant="outline" data-size="sm">Forget</button>
+      </div>
+      <p class="small" id="llmKeyNote"></p></div>
+    <p class="small" id="llmNote"></p>
+  </div>
+  <div class="actions">
+    <span id="setMsg" role="status"></span>
+    <button type="button" id="setClose" class="btn" data-variant="outline">Close</button>
+    <button type="button" id="setSave" class="btn">Save</button>
+  </div>
+</dialog>
 <main>
   <div class="stage" id="stage">
     <div class="empty" id="empty"><h2>Follow a Japanese stream</h2>
@@ -202,7 +262,7 @@
         <div class="rom">kyō wa ii tenki desu ne</div>
         <div class="en">Nice weather today, isn't it?</div>
       </div></div>
-      <p id="costNote" hidden>Soniox bills about $0.18 per hour of audio while subtitles run. Stop, or close this tab, to end it.</p>
+      <p id="costNote" hidden></p>
       <p id="appsNote" hidden>Watching somewhere else? Pick <b>Listen to an app</b> to subtitle a program's sound instead.</p>
       <p>Switch each layer on or off in the panel.</p></div>
     <div class="empty pending" id="pending" hidden><p class="what">Finding the stream…</p><p>This usually takes a few seconds.</p></div>
@@ -410,21 +470,24 @@ setInterval(renderOverlay, 200);
 const STATUS = [[/^starting/, 'Starting…'], [/^waiting/, 'Ready'], [/^finding/, 'Finding stream…'],
                 [/^listening/, 'Listening'], [/^reconnecting/, 'Reconnecting…'], [/^stream ended/, 'Ended'],
                 [/^(stopped|page closed)/, 'Stopped'], [/^error/, 'Error']];
-const ERRORS = [[/stream/, "Couldn't open that link. Check it, then paste it again."],
-                [/API key/, 'Soniox rejected the API key. Restart the app in the terminal to enter a new one.'],
-                [/reach Soniox/, "Can't reach Soniox. Check your internet connection, then start the stream again."]];
+const ERRORS = [[/no API key|needs a region/, 'Add your API key in Settings, then press Start again.'],
+                [/rejected the API key/, 'That service rejected the API key. Enter it again in Settings, then press Start.'],
+                [/can't reach/, "Can't reach the speech service. Check your internet connection, then start the stream again."],
+                [/package|SDK|extra packages/, 'A package this service needs is missing. See the terminal for the pip command.'],
+                [/stream/, "Couldn't open that link. Check it, then paste it again."]];
 const statusLabel = text => (STATUS.find(([re]) => re.test(text)) || [, text])[1];
 
 // Running time and estimated cost while the paid engine listens.
 // ponytail: counts time in the "listening" state on this page, so a reload mid-stream restarts the count.
-const RATE_PER_HOUR = 0.18;
-let llm = null, engine = null, listenMs = 0, listenSince = 0, streamTitle = '';
+let cfg = null, listenMs = 0, listenSince = 0, streamTitle = '';
 function showEngine() {
-  if (!engine) return;
+  if (!cfg) return;
   const ms = listenMs + (listenSince ? Date.now() - listenSince : 0);
-  if (engine !== 'soniox') $('engine').textContent = llm ? `Local · Whisper + ${llm}` : 'Whisper · offline, free';
-  else if (!ms) $('engine').textContent = `Soniox · about $${RATE_PER_HOUR.toFixed(2)}/h`;
-  else $('engine').textContent = `Soniox · ${fmt(ms / 1000)} · ~$${(ms / 3600000 * RATE_PER_HOUR).toFixed(2)}`;
+  const name = cfg.engine === 'whisper' ? (cfg.llm ? `Local · Whisper + ${cfg.llm}` : 'Whisper · offline, free')
+    : cfg.llm ? `${cfg.label} + ${cfg.llm}` : cfg.label;
+  if (!cfg.cloud) $('engine').textContent = name;
+  else if (!ms) $('engine').textContent = `${name} · about $${cfg.rate.toFixed(2)}/h`;
+  else $('engine').textContent = `${name} · ${fmt(ms / 1000)} · ~$${(ms / 3600000 * cfg.rate).toFixed(2)}`;
 }
 setInterval(showEngine, 1000);
 function setListening(on) {
@@ -456,6 +519,7 @@ function handle(ev) {
     setListening(ev.text === 'listening');
     if (/^(starting|finding)/.test(ev.text) && !embedded && !lines.size) showStage('pending', 'Finding the stream…');
     else if (/^(error|stopped|page closed|waiting)/.test(ev.text) && !embedded && !lines.size) showStage('empty');
+    if (/^error: (no API key|Azure needs a region)/.test(ev.text) && !$('settings').open) openSettings();
     if (ev.text.startsWith('error')) setTitle((ERRORS.find(([re]) => re.test(ev.text)) ||
       [, 'Subtitles stopped because of an error. Paste the link to try again, or restart the app.'])[1], true);
     else if (/^(stopped|page closed)/.test(ev.text)) setTitle('Stopped. Paste a link or search to start again.');
@@ -486,15 +550,91 @@ function handle(ev) {
   }
 }
 
+function loadConfig() {
+  return fetch('/config').then(r => r.json()).then(c => {
+    cfg = c;
+    showEngine();
+    $('engine').hidden = false;
+    $('costNote').hidden = !c.cloud;
+    $('costNote').textContent = `${c.label} bills about $${c.rate.toFixed(2)} per hour of audio while subtitles run (a rough figure; the translation model, if any, costs extra). Stop, or close this tab, to end it.`;
+  });
+}
 fetch('/config').then(r => r.json()).then(c => {
-  engine = c.engine; llm = c.llm || null;
-  showEngine();
-  $('engine').hidden = false;
-  $('costNote').hidden = c.engine !== 'soniox';
+  loadConfig();
   $('apps').hidden = $('appsNote').hidden = !c.programs;
   if (!c.desktop) $('popout').title = "Opens a normal browser window, which can't be see-through. For a see-through overlay on top of everything, run start_app.bat.";
   if (c.english_only) { $('showJa').checked = false; $('showJa').disabled = true; applyPrefs(); }
 }).catch(() => {});
+
+// ---- Settings: speech service, translation model, API keys. Keys go to this app only and are never read back.
+let conf = null;
+const optHtml = (items, sel) => items.map(i => `<option value="${i.id}"${i.id === sel ? ' selected' : ''}>${i.label}</option>`).join('');
+const keyNote = (has, url) => (has ? 'A key is saved. Leave this empty to keep it. ' : 'No key saved yet. ') +
+  (url ? `<a href="${url}" target="_blank" rel="noopener">Get a key</a>` : '');
+function renderSettings() {
+  const p = conf.providers.find(x => x.id === $('spEngine').value) || conf.providers[0];
+  $('spKeyBox').hidden = !p.cloud;
+  $('spKeyNote').innerHTML = keyNote(p.has_key, p.key_url);
+  $('spForget').hidden = !p.has_key;
+  $('spRegionBox').hidden = !p.needs_region;
+  const modelFor = { deepgram: 'deepgram_model', openai: 'openai_model' }[p.id];
+  $('spModelBox').hidden = !modelFor;
+  if (modelFor && $('spModel').dataset.for !== p.id) { $('spModel').value = conf[modelFor]; $('spModel').dataset.for = p.id; }
+  $('spNote').textContent = p.translates ? 'This service translates by itself.'
+    : p.id === 'whisper' ? 'Runs on this computer. Add a translation model below to get the English line from an LLM instead of Whisper.'
+    : 'This service only writes the Japanese. Pick a translation model below for the English line.';
+  $('llmBox').hidden = p.translates;
+  $('llmHead').textContent = p.id === 'whisper' ? 'Translation (optional)' : 'Translation (writes the English line)';
+  const pr = conf.presets.find(x => x.id === $('llmPreset').value) || conf.presets[0];
+  $('llmUrlBox').hidden = !['ollama', 'custom'].includes(pr.id);
+  $('llmUrl').placeholder = pr.url;
+  $('llmModel').placeholder = pr.model || 'model name';
+  $('llmKeyBox').hidden = !pr.needs_key;
+  const has = conf.keys[{ custom: 'custom' }[pr.id] || pr.id];
+  $('llmKeyNote').innerHTML = keyNote(has, pr.key_url);
+  $('llmForget').hidden = !has;
+  $('llmNote').textContent = pr.id === 'anthropic' ? 'Claude models translate text only; they cannot listen to audio, so they pair with a speech service above.'
+    : pr.id === 'ollama' ? 'Ollama runs on this computer. Pull the model first, for example: ollama pull qwen3:4b.' : '';
+}
+function fillSettings(c) {
+  conf = c;
+  $('spEngine').innerHTML = optHtml(c.providers, c.engine);
+  $('spModel').dataset.for = '';
+  $('spRegion').value = c.azure_region || '';
+  $('llmPreset').innerHTML = optHtml(c.presets, c.llm.preset);
+  $('llmModel').value = c.llm.model; $('llmUrl').value = c.llm.url;
+  $('spKey').value = $('llmKey').value = '';
+  renderSettings();
+}
+function openSettings() {
+  $('setMsg').textContent = ''; $('setMsg').className = '';
+  fetch('/settings').then(r => r.json()).then(c => { fillSettings(c); if (!$('settings').open) $('settings').showModal(); })
+    .catch(() => setTitle('Settings can only be changed from the computer running the app.', true));
+}
+async function postSettings(body) {
+  const r = await fetch('/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || 'could not save');
+  fillSettings(data); loadConfig();
+}
+$('openSettings').onclick = openSettings;
+$('setClose').onclick = () => $('settings').close();
+$('spEngine').onchange = $('llmPreset').onchange = renderSettings;
+$('llmPreset').addEventListener('change', () => { $('llmModel').value = ''; $('llmUrl').value = ''; });
+$('setSave').onclick = async () => {
+  const p = $('spEngine').value, pr = $('llmPreset').value, keys = {};
+  if ($('spKey').value.trim()) keys[p] = $('spKey').value.trim();
+  if ($('llmKey').value.trim()) keys[pr] = $('llmKey').value.trim();
+  const body = { engine: p, keys, azure_region: $('spRegion').value,
+    llm: { preset: pr, model: $('llmModel').value, url: $('llmUrl').value } };
+  if (p === 'deepgram') body.deepgram_model = $('spModel').value;
+  if (p === 'openai') body.openai_model = $('spModel').value;
+  try { await postSettings(body); $('setMsg').className = ''; $('setMsg').textContent = 'Saved. Press Start to use it.'; }
+  catch (e) { $('setMsg').className = 'bad'; $('setMsg').textContent = e.message; }
+};
+const forget = id => async () => { try { await postSettings({ forget: [id] }); $('setMsg').textContent = 'Key removed.'; } catch (e) { $('setMsg').textContent = e.message; } };
+$('spForget').onclick = () => forget($('spEngine').value)();
+$('llmForget').onclick = () => forget($('llmPreset').value)();
 
 const es = new EventSource('/events');
 es.onmessage = m => handle(JSON.parse(m.data));

@@ -2,8 +2,9 @@
 """Live YouTube subtitles: Japanese speech -> Japanese (with furigana/romaji) + English.
 
   yt-dlp finds the stream's audio -> ffmpeg turns it into 16 kHz mono PCM
-  -> engine: Soniox real-time translation (default), or local mode:
-     Japanese ASR (Whisper / Kotoba-Whisper) + a local LLM for the English (translate_llm.py)
+  -> engine, picked on the page (providers.py): Soniox or Azure (speech + translation in one),
+     Deepgram or OpenAI (speech) + an LLM for the English (translate_llm.py),
+     or local mode: Japanese ASR (Whisper / Kotoba-Whisper) + a local LLM
   -> local web page that shows the subtitles live (Server-Sent Events).
 """
 
@@ -28,7 +29,9 @@ from urllib.parse import parse_qs, quote, urlparse
 
 from dotenv import load_dotenv
 
+from providers import PROVIDERS, Settings
 from readings import annotate
+from translate_llm import LLM_PRESETS
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
@@ -454,7 +457,7 @@ def soniox_key(args):
 
 # ---------------------------------------------------------------- web page
 
-def make_handler(hub, config, start, player_report, stop_stream):
+def make_handler(hub, config, start, player_report, stop_stream, settings):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -492,7 +495,11 @@ def make_handler(hub, config, start, player_report, stop_stream):
                     return self._send(b"none", "text/plain", 404)
                 self._send(png, "image/png")
             elif path == "/config":
-                self._send(json.dumps(config).encode(), "application/json")
+                self._send(json.dumps(config()).encode(), "application/json")
+            elif path == "/settings":  # which services are set up (never the keys): this computer only
+                if self.client_address[0] != "127.0.0.1":
+                    return self._send(b"forbidden", "text/plain", 403)
+                self._send(json.dumps(settings.public()).encode(), "application/json")
             elif path == "/search":
                 q = (parse_qs(parsed.query).get("q") or [""])[0].strip()
                 if not q:
@@ -528,7 +535,7 @@ def make_handler(hub, config, start, player_report, stop_stream):
 
         def do_POST(self):
             path = urlparse(self.path).path
-            if path not in ("/start", "/player", "/stop"):
+            if path not in ("/start", "/player", "/stop", "/settings"):
                 return self._send(b"not found", "text/plain", 404)
             # Only our own page may start a stream: other sites can't send JSON here without
             # a CORS preflight (which we never answer), and their Origin won't match.
@@ -542,6 +549,14 @@ def make_handler(hub, config, start, player_report, stop_stream):
                 body = None
             if not isinstance(body, dict):
                 return self._send(b"bad request", "text/plain", 400)
+            if path == "/settings":  # keys are saved here, so only this computer may change them
+                if self.client_address[0] != "127.0.0.1":
+                    return self._send(b"forbidden", "text/plain", 403)
+                try:
+                    settings.update(body)
+                except ValueError as e:
+                    return self._send(json.dumps({"error": str(e)}).encode(), "application/json", 400)
+                return self._send(json.dumps(settings.public()).encode(), "application/json")
             if path == "/stop":
                 stop_stream("stopped \u2014 paste a link to start again")
                 return self._send(b"{}", "application/json")
@@ -577,8 +592,10 @@ def main():
     p.add_argument("url", nargs="?",
                    help="YouTube URL (live or not), any stream URL, or a local audio/video file. "
                         "Leave it out to paste a link on the page instead.")
-    p.add_argument("--engine", choices=["soniox", "whisper"], default="soniox",
-                   help="soniox: fast and accurate, paid (~$0.18/hour). whisper: free and offline, slower.")
+    p.add_argument("--engine", choices=list(PROVIDERS), default=None,
+                   help="speech engine (default: the one picked on the page, first run soniox). soniox: fast and accurate, "
+                        "paid (~$0.18/hour). deepgram, openai, azure: other cloud services, keys in the page settings. "
+                        "whisper: free and offline, slower.")
     p.add_argument("--source", default="ja", help="spoken language, default ja")
     p.add_argument("--target", default="en", help="translation language, default en")
     p.add_argument("--realtime", action="store_true", help="read a local file at playback speed")
@@ -593,6 +610,12 @@ def main():
     g.add_argument("--soniox-key", help="API key (or set SONIOX_API_KEY; otherwise you are asked once)")
     g.add_argument("--soniox-model", default="stt-rt-v6")
     g.add_argument("--soniox-url", default=None, help=argparse.SUPPRESS)
+    g = p.add_argument_group("Other cloud engines (keys can also be entered on the page)")
+    g.add_argument("--deepgram-key", help="or set DEEPGRAM_API_KEY")
+    g.add_argument("--openai-key", help="or set OPENAI_API_KEY (also used for OpenAI translation)")
+    g.add_argument("--deepgram-url", default=None, help=argparse.SUPPRESS)
+    g.add_argument("--azure-key", help="or set AZURE_SPEECH_KEY")
+    g.add_argument("--azure-region", default=None, help="your Speech resource's region, e.g. japaneast (or AZURE_SPEECH_REGION)")
     g = p.add_argument_group("Whisper (offline)")
     g.add_argument("--model", default="small", choices=["tiny", "base", "small", "medium", "large-v1", "large-v2", "large-v3", "turbo"])
     g.add_argument("--model-dir", help="Whisper model folder, faster-whisper (model.bin) or an Optimum/Transformers.js ONNX export, "
@@ -619,24 +642,35 @@ def main():
     if not shutil.which("ffmpeg"):
         sys.exit("ffmpeg is not installed or not on PATH. See README.md.")
 
-    if args.llm:
-        args.engine = "whisper"  # --llm means local mode: Soniox translates by itself
+    settings = Settings()
+    if args.llm and args.engine is None:
+        args.engine = "whisper"  # --llm alone means local mode: Soniox translates by itself
     if args.llm and args.english_only:
         sys.exit("--llm translates the Japanese line, so it can't be used with --english-only.")
+    if args.engine:
+        settings.data["engine"] = args.engine  # for this run only; the page can still change it
+    for name, v in (("soniox", args.soniox_key), ("deepgram", args.deepgram_key), ("openai", args.openai_key),
+                    ("azure", args.azure_key)):
+        if v:
+            settings.mem_keys[name] = v
+    if args.azure_region:
+        settings.data["azure_region"] = args.azure_region
+    if args.llm:  # command-line LLM: shown on the page as the matching preset
+        url = args.llm_url.rstrip("/")
+        preset = next((i for i, v in LLM_PRESETS.items() if i != "custom" and v[2].rstrip("/") == url), None)
+        if args.llm_api == "anthropic" or "anthropic.com" in url:
+            preset = "anthropic"
+        elif preset is None:
+            preset = "ollama" if args.llm_api == "ollama" or (args.llm_api == "auto" and not url.endswith("/v1")) else "custom"
+        settings.data["llm"] = {"preset": preset, "model": args.llm, "url": "" if preset not in ("ollama", "custom") else url}
+        if args.llm_key:
+            settings.mem_keys[{"openai": "openai", "anthropic": "anthropic", "gemini": "gemini",
+                               "openrouter": "openrouter"}.get(preset, "custom")] = args.llm_key
 
-    key = None
-    if args.engine == "soniox":
-        key = soniox_key(args)
+    if settings.data["engine"] == "soniox" and not settings.key("soniox") and sys.stdin.isatty() and not args.engine == "whisper":
+        key = soniox_key(args)  # asks once in the terminal; the page can also take the key
         if not key:
-            args.engine = "whisper"
-    if args.engine == "soniox":
-        import engine_soniox as engine
-        args.soniox_url = args.soniox_url or engine.DEFAULT_URL
-    else:
-        try:
-            import engine_whisper as engine
-        except ImportError:
-            sys.exit("The offline engine needs extra packages: pip install -r requirements-offline.txt")
+            settings.data["engine"] = "whisper"
 
     hub = Hub()
     session = {"stop": None, "playback": None, "source": None, "live": False}
@@ -711,6 +745,24 @@ def main():
         publish = lambda e: stop.is_set() or hub.publish(e)  # a replaced stream goes quiet
         status = lambda text: publish({"type": "status", "text": text})
         logged = set()
+        a = settings.for_stream(args)  # the engine, keys and LLM as set on the page right now
+        prov = PROVIDERS[a.engine]
+        key = settings.engine_key(a.engine)
+        if prov["cloud"] and not key:
+            log(f"No {prov['label'].split(' (')[0].split(' +')[0]} API key yet: add one in the settings on the page.")
+            return status("error: no API key, add one in the settings")
+        if prov.get("needs_region") and not a.azure_region:
+            return status("error: Azure needs a region, add it in the settings")
+        try:
+            engine = __import__(prov["module"])
+        except ImportError as e:
+            log(f"Couldn't load the {a.engine} engine: {e}")
+            return status("error: the offline engine needs extra packages" if a.engine == "whisper"
+                          else f"error: missing package ({e.name})")
+        if a.engine == "soniox":
+            a.soniox_url = a.soniox_url or engine.DEFAULT_URL
+        run_engine = ((lambda audio: engine.run(a, key, audio, emit, status, log, stop)) if prov["cloud"]
+                      else (lambda audio: engine.run(a, audio, emit, status, log, stop, CACHE)))
 
         def emit(line_id, ja, en, final, stream_time, delay, first_seen, end=None, translating=False):
             """translating: the Japanese is final but the LLM hasn't written the English yet."""
@@ -750,10 +802,7 @@ def main():
             publish({"type": "clock", "mode": "free"})  # heard as it's captured: show lines as soon as they're ready
             audio = session["source"] = Source(app_audio.open_capture(pid, stop), stop)
             try:
-                if args.engine == "soniox":
-                    engine.run(args, key, audio, emit, status, log, stop)
-                else:
-                    engine.run(args, audio, emit, status, log, stop, CACHE)
+                run_engine(audio)
             finally:
                 audio.close()  # ends the capture thread if the engine stopped first
             if not stop.is_set() and not hub.status["text"].startswith("error"):
@@ -774,7 +823,7 @@ def main():
                 return
             if not live:  # a video: the audio follows the page's player (set up before the page embeds it)
                 pb = Playback(stop, lambda pos: start_ffmpeg(src, headers, start=pos),
-                              lead=3.0 if args.engine == "soniox" else 6.0)
+                              lead=3.0 if prov["cloud"] else 6.0)
                 with session_lock:
                     if session["stop"] is stop:
                         session["playback"] = session["source"] = pb
@@ -788,30 +837,34 @@ def main():
             audio, kill = pb, pb.close
         else:
             proc = start_ffmpeg(src, headers, live, realtime)
-            audio, kill = Source(proc.stdout, stop, realtime=args.engine == "soniox" or realtime or live), proc.kill
+            audio, kill = Source(proc.stdout, stop, realtime=prov["cloud"] or realtime or live), proc.kill
             session["source"] = audio
             publish({"type": "clock", "mode": "free"})  # live: the page's player report takes over from here
         # Killing ffmpeg ends the audio, which makes the engine wind down.
         threading.Thread(target=lambda: (stop.wait(), kill()), daemon=True).start()
         try:
-            if args.engine == "soniox":
-                engine.run(args, key, audio, emit, status, log, stop)
-            else:
-                engine.run(args, audio, emit, status, log, stop, CACHE)
+            run_engine(audio)
         finally:
             kill()
         if stop.is_set():
             return
         if "rejected the API key" in hub.status["text"]:
-            KEY_FILE.unlink(missing_ok=True)
-            log("Soniox rejected the API key. Check it at https://console.soniox.com and run again to enter it.")
+            if a.engine != "azure":  # a wrong region looks the same, so keep Azure's key
+                settings.forget_key(a.engine)
+            log(f"{a.engine} rejected the API key, so it was forgotten. Enter it again in the settings on the page.")
         elif not hub.status["text"].startswith("error"):
             status("stream ended")
         log("Done. Paste another link on the page, or press Ctrl+C to quit.")
 
-    config = {"engine": args.engine, "desktop": args.app, "programs": sys.platform == "win32", "english_only": args.engine == "whisper" and args.english_only,
-              "llm": args.llm if args.engine == "whisper" else None}
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(hub, config, start, player_report, stop_stream))
+    def config():
+        a = settings.for_stream(args)
+        prov = PROVIDERS[a.engine]
+        return {"engine": a.engine, "label": prov["label"].split(" (")[0].split(" +")[0], "cloud": prov["cloud"],
+                "rate": prov["rate"], "desktop": args.app, "programs": sys.platform == "win32",
+                "english_only": a.engine == "whisper" and args.english_only and not a.llm,
+                "llm": a.llm if (a.engine == "whisper" or not prov["translates"]) else None}
+
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(hub, config, start, player_report, stop_stream, settings))
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=watch_page, daemon=True).start()

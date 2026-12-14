@@ -7,7 +7,9 @@ LLM for the English. Two kinds of server work:
   ollama  Ollama's own API (http://127.0.0.1:11434/api/chat). Lets us turn Qwen3's
           "thinking" off and keep the model on the CPU, so the GPU stays free for Whisper.
   openai  Any OpenAI-compatible /v1/chat/completions server: llama.cpp's llama-server,
-          LM Studio, vLLM, Ollama's /v1, or a cloud API with a key.
+          LM Studio, vLLM, Ollama's /v1, or a cloud API with a key (OpenAI, Google Gemini's
+          OpenAI-compatible endpoint, OpenRouter, Groq ...).
+  anthropic  Anthropic's own Messages API (https://api.anthropic.com/v1/messages) for Claude models.
 
 Only the standard library is used, so there is nothing extra to install.
 """
@@ -20,6 +22,20 @@ import time
 import urllib.error
 import urllib.request
 from collections import deque
+
+# Settings-page presets: id -> (label, api, base URL, example model, where to get a key)
+LLM_PRESETS = {
+    "ollama": ("Ollama (local)", "ollama", "http://127.0.0.1:11434", "qwen3:4b", None),
+    "openai": ("OpenAI", "openai", "https://api.openai.com/v1", "gpt-5-mini", "https://platform.openai.com/api-keys"),
+    "anthropic": ("Anthropic (Claude)", "anthropic", "https://api.anthropic.com", "claude-haiku-4-5",
+                  "https://console.anthropic.com/settings/keys"),
+    "gemini": ("Google Gemini", "openai", "https://generativelanguage.googleapis.com/v1beta/openai",
+               "gemini-2.5-flash", "https://aistudio.google.com/apikey"),
+    "openrouter": ("OpenRouter", "openai", "https://openrouter.ai/api/v1", "openai/gpt-5-mini",
+                   "https://openrouter.ai/keys"),
+    "custom": ("Other (OpenAI-compatible URL)", "openai", "http://127.0.0.1:8080/v1", "", None),
+}
+ANTHROPIC_VERSION = "2023-06-01"
 
 LANGS = {"ja": "Japanese", "en": "English", "ko": "Korean", "zh": "Chinese", "id": "Indonesian",
          "es": "Spanish", "fr": "French", "de": "German"}
@@ -54,19 +70,31 @@ class LLMTranslator:
         self.model, self.key, self.gpu, self.timeout, self.log = model, key, gpu, timeout, log
         url = url.rstrip("/")
         if api == "auto":
-            api = "openai" if url.endswith("/v1") or "/v1/" in url else "ollama"
+            if "anthropic.com" in url:
+                api = "anthropic"
+            else:
+                api = "openai" if url.endswith("/v1") or "/v1/" in url or "/openai" in url else "ollama"
         self.api = api
         if api == "ollama":
             self.base = url[:-4] if url.endswith("/api") else url
+        elif api == "anthropic":
+            self.base = url[:-3] if url.endswith("/v1") else url
         else:
-            self.base = url if url.endswith("/v1") else url + "/v1"
+            # Gemini's OpenAI-compatible endpoint ends in /openai, not /v1
+            self.base = url if url.endswith(("/v1", "/openai")) else url + "/v1"
         self.system = PROMPT.format(src=LANGS.get(source, source), tgt=LANGS.get(target, target))
         self.history = deque(maxlen=max(0, context))
 
-    def _post(self, path, body):
+    def _headers(self):
         headers = {"Content-Type": "application/json"}
-        if self.key:
+        if self.api == "anthropic":
+            headers.update({"x-api-key": self.key or "", "anthropic-version": ANTHROPIC_VERSION})
+        elif self.key:
             headers["Authorization"] = f"Bearer {self.key}"
+        return headers
+
+    def _post(self, path, body):
+        headers = self._headers()
         req = urllib.request.Request(self.base + path, json.dumps(body).encode(), headers)
         with urllib.request.urlopen(req, timeout=self.timeout) as r:
             return json.load(r)
@@ -74,11 +102,18 @@ class LLMTranslator:
     def check(self):
         """Is the server up and does it have the model? Returns an error message, or None."""
         try:
-            path = "/api/tags" if self.api == "ollama" else "/models"
-            req = urllib.request.Request(self.base + path,
-                                         headers={"Authorization": f"Bearer {self.key}"} if self.key else {})
+            path = {"ollama": "/api/tags", "anthropic": "/v1/models"}.get(self.api, "/models")
+            headers = self._headers()
+            del headers["Content-Type"]
+            req = urllib.request.Request(self.base + path, headers=headers)
             with urllib.request.urlopen(req, timeout=5) as r:
                 data = json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                return f"the LLM server at {self.base} rejected the API key"
+            if e.code == 404 and self.api == "openai":
+                return None  # some servers have no model list; a real request will tell
+            return f"the LLM server at {self.base} answered {e.code}"
         except (OSError, ValueError) as e:
             if self.api == "ollama":
                 return f"can't reach Ollama at {self.base} ({e}). Is Ollama running?"
@@ -113,9 +148,24 @@ class LLMTranslator:
                     raise
                 del body["think"]  # a model with no thinking switch
                 reply = self._post("/api/chat", body)["message"]["content"]
+        elif self.api == "anthropic":
+            # The Messages API takes the system prompt on its own and wants user/assistant turns.
+            body = {"model": self.model, "system": self.system, "messages": messages[1:],
+                    "max_tokens": 200, "temperature": 0.2}
+            data = self._post("/v1/messages", body)
+            reply = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
         else:
             body = {"model": self.model, "messages": messages, "temperature": 0.2, "max_tokens": 200}
-            reply = self._post("/chat/completions", body)["choices"][0]["message"]["content"]
+            try:
+                reply = self._post("/chat/completions", body)["choices"][0]["message"]["content"]
+            except urllib.error.HTTPError as e:
+                detail = e.read().decode("utf-8", "replace")
+                if e.code != 400 or not ("max_tokens" in detail or "temperature" in detail):
+                    raise
+                # Newer OpenAI models want max_completion_tokens and only the default temperature.
+                body.pop("temperature", None)
+                body["max_completion_tokens"] = body.pop("max_tokens")
+                reply = self._post("/chat/completions", body)["choices"][0]["message"]["content"]
         en = clean_reply(reply)
         if remember and en:
             self.history.append((text, en))
@@ -175,3 +225,16 @@ class TranslationQueue:
                 if failed <= 3 or failed % 20 == 0:
                     self.log(f"Translation failed: {e}")
             self.done(job, en, time.time() - t0)
+
+
+def make_translator(args, log):
+    """The LLM that writes the English line, or None when no model is set (args.llm)."""
+    if not getattr(args, "llm", None):
+        return None
+    tr = LLMTranslator(args.llm, url=args.llm_url, api=args.llm_api, key=args.llm_key, source=args.source,
+                       target=args.target, context=args.llm_context, gpu=args.llm_gpu, log=log)
+    problem = tr.check()
+    if problem:
+        log(f"Translation: {problem}")
+    log(f"Translating with {args.llm} ({tr.api} at {tr.base}{', CPU only' if tr.api == 'ollama' and not args.llm_gpu else ''})")
+    return tr

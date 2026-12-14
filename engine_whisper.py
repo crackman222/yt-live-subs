@@ -228,18 +228,10 @@ def _add_nvidia_dlls():
 
 
 def make_translator(args, log):
-    """The local LLM that writes the English line, or None when --llm isn't set."""
-    if not getattr(args, "llm", None):
-        return None
-    from translate_llm import LLMTranslator
+    """The LLM that writes the English line, or None when --llm isn't set."""
+    from translate_llm import make_translator as make
 
-    tr = LLMTranslator(args.llm, url=args.llm_url, api=args.llm_api, key=args.llm_key, source=args.source,
-                       target=args.target, context=args.llm_context, gpu=args.llm_gpu, log=log)
-    problem = tr.check()
-    if problem:
-        log(f"Translation: {problem}")
-    log(f"Translating with {args.llm} ({tr.api} at {tr.base}{', CPU only' if tr.api == 'ollama' and not args.llm_gpu else ''})")
-    return tr
+    return make(args, log)
 
 
 def run(args, audio, emit, status, log, stop, cache):

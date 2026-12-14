@@ -100,7 +100,7 @@ Anyone on your network can open the page and start streams, and Soniox charges g
 
 | Option | Default | What it does |
 |---|---|---|
-| `--engine soniox/whisper` | `soniox` | `whisper` is free and offline (needs `pip install -r requirements-offline.txt`, a one-time model download, and a decent CPU; see [Offline models](#offline-models)). Pressing Enter at the key prompt also switches to it. |
+| `--engine soniox/deepgram/openai/azure/whisper` | the one picked in Settings (first run: `soniox`) | Which speech service to use. See [Other speech services](#other-speech-services-and-translation-models). `whisper` is free and offline (needs `pip install -r requirements-offline.txt`, a one-time model download, and a decent CPU; see [Offline models](#offline-models)). Pressing Enter at the key prompt also switches to it. |
 | `--soniox-key KEY` | saved key | Use this key for this run. |
 | `--soniox-model` | `stt-rt-v6` | Soniox real-time model name. |
 | `--source ja` / `--target en` | ja → en | Spoken language and translation language. |
@@ -111,12 +111,33 @@ Anyone on your network can open the page and start streams, and Soniox charges g
 | `--model-dir PATH` | none | Whisper engine only: load a Whisper ONNX export from a folder instead, such as Kotoba-Whisper. Japanese only. See [Local mode](#local-mode-free-offline). |
 | `--english-only` | off | Whisper engine only: skip the Japanese line, about 2x faster. Not with `--llm`. |
 | `--device cpu/cuda/dml` | `cpu` | Where the `--model-dir` model runs. `cuda` = NVIDIA GPU (faster-whisper or ONNX), `dml` = DirectML (ONNX models on Windows, any DirectX 12 GPU). See [Run Whisper on the GPU](#run-whisper-on-the-gpu). |
-| `--llm MODEL` | none | Local mode: translate the Japanese lines with this LLM, for example `qwen3:4b`. Turns on the Whisper engine. See [Local mode](#local-mode-free-offline). |
+| `--llm MODEL` | none | Translate the Japanese lines with this LLM, for example `qwen3:4b`. Without `--engine` it turns on the Whisper engine (local mode). See [Local mode](#local-mode-free-offline). |
 | `--llm-url URL` | `http://127.0.0.1:11434` | The LLM server. Ollama's address, or any OpenAI-compatible server whose URL ends in `/v1` (llama.cpp's `llama-server`, LM Studio, vLLM, a cloud API). Also `LLM_URL`. |
-| `--llm-api auto/ollama/openai` | `auto` | Which API to speak. `auto` picks `openai` when the URL ends in `/v1`, otherwise `ollama`. |
+| `--llm-api auto/ollama/openai/anthropic` | `auto` | Which API to speak. `auto` picks `anthropic` for api.anthropic.com, `openai` when the URL ends in `/v1`, otherwise `ollama`. |
+| `--deepgram-key`, `--openai-key`, `--azure-key`, `--azure-region` | saved key | Keys for this run only (or the matching `DEEPGRAM_API_KEY`, `OPENAI_API_KEY`, `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION`). Normally you enter them in Settings instead. |
 | `--llm-key KEY` | none | API key, if the server needs one. Also `LLM_API_KEY` (or put it in `.env`). |
 | `--llm-context N` | 3 | How many earlier lines (with their translations) are sent along, so names and topics stay consistent. |
 | `--llm-gpu` | off | Let Ollama use the GPU too. Off by default, so the LLM stays on the CPU and the GPU is free for Whisper. |
+
+## Other speech services and translation models
+
+Press **Settings** on the page (top right) to pick the speech service and the translation model. Keys typed there are saved on this computer only, in `~/.cache/yt-live-subs/` (one `<service>_key` file each, outside the project folder), and the page can never read them back. The choice is remembered and applies the next time you press Start. Soniox stays the default.
+
+| Speech service | Translates by itself? | Needs | Roughly |
+|---|---|---|---|
+| Soniox | yes | API key | $0.18/h |
+| Azure Speech Translation | yes | key and region (e.g. `japaneast`) and `pip install azure-cognitiveservices-speech` | $2.50/h |
+| Deepgram Nova-3 | no, an LLM writes the English | API key | $0.46/h |
+| OpenAI realtime transcription (`gpt-4o-transcribe`) | no, an LLM writes the English | API key | $0.36/h |
+| Local Whisper | Whisper can translate, or an LLM can | nothing | free |
+
+The prices are rough and only feed the cost badge; check each provider's price page.
+
+When the speech service only transcribes, pick a **translation model**: Ollama (local), OpenAI, Anthropic (Claude, through its own Messages API), Google Gemini, OpenRouter, or any OpenAI-compatible server. Each has its own key and model field. Claude models read text only, so they work as translators, not as speech services. Use a small, fast model (for example `claude-haiku-4-5`, `gpt-5-mini`, `gemini-2.5-flash`), because every line waits for it. Model names change often; type any name the provider lists.
+
+Adding another speech service is one file: `engine_<name>.py` with `run(args, key, audio, emit, status, log, stop)`, plus one entry in `providers.py`. `engine_deepgram.py` is the shortest example for a transcribe-only service, `engine_azure.py` for one that translates too.
+
+`python providers_test.py` checks all of this against fake servers. Azure's check uses a fake of Microsoft's SDK, so the real Azure, Deepgram and OpenAI services have not been tried yet; OpenAI's realtime API changes often, so check that first if it fails.
 
 ## Local mode (free, offline)
 
