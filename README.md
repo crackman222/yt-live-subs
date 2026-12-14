@@ -119,16 +119,16 @@ Anyone on your network can open the page and start streams, and Soniox charges g
 | `--llm-context N` | 3 | How many earlier lines (with their translations) are sent along, so names and topics stay consistent. |
 | `--llm-gpu` | off | Let Ollama use the GPU too. Off by default, so the LLM stays on the CPU and the GPU is free for Whisper. |
 
-## Other speech services and translation models
+## Other speech services and translation models (DEV)
 
 Press **Settings** on the page (top right) to pick the speech service and the translation model. Keys typed there are saved on this computer only, in `~/.cache/yt-live-subs/` (one `<service>_key` file each, outside the project folder), and the page can never read them back. The choice is remembered and applies the next time you press Start. Soniox stays the default.
 
 | Speech service | Translates by itself? | Needs | Roughly |
 |---|---|---|---|
 | Soniox | yes | API key | $0.18/h |
-| Azure Speech Translation | yes | key and region (e.g. `japaneast`) and `pip install azure-cognitiveservices-speech` | $2.50/h |
-| Deepgram Nova-3 | no, an LLM writes the English | API key | $0.46/h |
-| OpenAI realtime transcription (`gpt-4o-transcribe`) | no, an LLM writes the English | API key | $0.36/h |
+| Azure Speech Translation (UNTESTED) | yes | key and region (e.g. `japaneast`) and `pip install azure-cognitiveservices-speech` | $2.50/h |
+| Deepgram Nova-3 (UNTESTED) | no, an LLM writes the English | API key | $0.46/h |
+| OpenAI realtime transcription (`gpt-4o-transcribe`) (UNTESTED) | no, an LLM writes the English | API key | $0.36/h |
 | Local Whisper | Whisper can translate, or an LLM can | nothing | free |
 
 The prices are rough and only feed the cost badge; check each provider's price page.

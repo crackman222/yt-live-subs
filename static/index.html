@@ -23,9 +23,9 @@
   [hidden] { display: none !important; }
   body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--text);
          font: 15px/1.5 system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif; }
-  header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 16px;
+  body > header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 16px;
            border-bottom: 1px solid var(--line); background: var(--panel); }
-  header h1 { font-size: 16px; margin: 0; font-weight: 650; }
+  body > header h1 { font-size: 16px; margin: 0; font-weight: 650; }
   .now { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; flex: 1 1 280px; min-width: 0; }
   #title { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 140px; min-width: 0; }
   #title.bad { color: var(--err-text); }
@@ -158,7 +158,7 @@
   .item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   /* Pop-out mode: subtitles only, for putting next to the real YouTube tab */
   body.overlay { background: #000; }
-  body.overlay header, body.overlay .side { display: none; }
+  body.overlay > header, body.overlay .side { display: none; }
   body.overlay main { display: block; padding: 0; height: 100vh; flex: none; }
   body.overlay .stage { aspect-ratio: auto; height: 100vh; border-radius: 0; }
   body.overlay .stage iframe, body.overlay .stage .empty { display: none; }
@@ -171,8 +171,9 @@
   .clear .subs .box, .clear .stage .hint { border-radius: 0; }
   .clear .stage .hint { max-width: none; opacity: .8; }
   /* Settings: speech service, translation model, API keys */
-  #settings { width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto; padding: 18px 20px;
+  #settings > article { max-width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 24px); padding: 18px 20px; gap: 0;
               color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  #settings > article > section { overflow-y: auto; }
   #settings::backdrop { background: rgba(0,0,0,.45); }
   #settings h2 { margin: 0 0 4px; font-size: 16px; }
   #settings h3 { margin: 18px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); }
@@ -181,7 +182,7 @@
   #settings .keyrow { display: flex; gap: 6px; }
   #settings .small { font-size: 12px; color: var(--dim); margin: 4px 0 0; }
   #settings .small a { color: var(--accent-text); }
-  #settings .actions { display: flex; gap: 8px; justify-content: flex-end; align-items: center; margin-top: 18px; }
+  #settings .actions { flex-direction: row; gap: 8px; justify-content: flex-end; align-items: center; margin-top: 18px; }
   #setMsg { margin-right: auto; font-size: 13px; color: var(--dim); }
   #setMsg.bad { color: var(--err-text); }
 </style>
@@ -208,9 +209,13 @@
     <span id="lag" class="badge pill warn" data-variant="outline" hidden></span>
   </div>
 </header>
-<dialog id="settings" aria-labelledby="setTitle">
+<dialog id="settings" class="dialog" aria-labelledby="setTitle" aria-describedby="setDesc" onclick="if (event.target === this) this.close()">
+<article>
+<header>
   <h2 id="setTitle">Settings</h2>
-  <p class="small">Changes apply the next time you press Start. API keys are saved on this computer only, in your user folder, and are never sent anywhere except to that service.</p>
+  <p class="small" id="setDesc">Changes apply the next time you press Start. API keys are saved on this computer only, in your user folder, and are never sent anywhere except to that service.</p>
+</header>
+<section>
   <h3>Speech to text</h3>
   <label for="spEngine">Service</label>
   <select id="spEngine" class="input"></select>
@@ -245,13 +250,14 @@
         <button type="button" id="llmForget" class="btn" data-variant="outline" data-size="sm">Forget</button>
       </div>
       <p class="small" id="llmKeyNote"></p></div>
-    <p class="small" id="llmNote"></p>
   </div>
-  <div class="actions">
+</section>
+<footer class="actions">
     <span id="setMsg" role="status"></span>
     <button type="button" id="setClose" class="btn" data-variant="outline">Close</button>
     <button type="button" id="setSave" class="btn">Save</button>
-  </div>
+</footer>
+</article>
 </dialog>
 <main>
   <div class="stage" id="stage">
@@ -262,7 +268,6 @@
         <div class="rom">kyō wa ii tenki desu ne</div>
         <div class="en">Nice weather today, isn't it?</div>
       </div></div>
-      <p id="costNote" hidden></p>
       <p id="appsNote" hidden>Watching somewhere else? Pick <b>Listen to an app</b> to subtitle a program's sound instead.</p>
       <p>Switch each layer on or off in the panel.</p></div>
     <div class="empty pending" id="pending" hidden><p class="what">Finding the stream…</p><p>This usually takes a few seconds.</p></div>
@@ -555,8 +560,6 @@ function loadConfig() {
     cfg = c;
     showEngine();
     $('engine').hidden = false;
-    $('costNote').hidden = !c.cloud;
-    $('costNote').textContent = `${c.label} bills about $${c.rate.toFixed(2)} per hour of audio while subtitles run (a rough figure; the translation model, if any, costs extra). Stop, or close this tab, to end it.`;
   });
 }
 fetch('/config').then(r => r.json()).then(c => {
@@ -593,8 +596,6 @@ function renderSettings() {
   const has = conf.keys[{ custom: 'custom' }[pr.id] || pr.id];
   $('llmKeyNote').innerHTML = keyNote(has, pr.key_url);
   $('llmForget').hidden = !has;
-  $('llmNote').textContent = pr.id === 'anthropic' ? 'Claude models translate text only; they cannot listen to audio, so they pair with a speech service above.'
-    : pr.id === 'ollama' ? 'Ollama runs on this computer. Pull the model first, for example: ollama pull qwen3:4b.' : '';
 }
 function fillSettings(c) {
   conf = c;
