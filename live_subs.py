@@ -40,7 +40,8 @@ CACHE = Path(os.environ.get("YT_LIVE_SUBS_CACHE", Path(__file__).resolve().paren
 KEY_FILE = Path.home() / ".cache" / "yt-live-subs" / "soniox_key"  # outside the project, so it never gets shared
 STATIC = Path(__file__).resolve().parent / "static"
 ASSETS = {"/basecoat.css": "text/css; charset=utf-8", "/basecoat.js": "text/javascript; charset=utf-8",
-          "/range.js": "text/javascript; charset=utf-8"}  # Basecoat, served from static/
+          "/range.js": "text/javascript; charset=utf-8",
+          "/app.css": "text/css; charset=utf-8"}  # served from static/ (Basecoat + our own styles)
 
 
 def log(*a):
@@ -186,6 +187,7 @@ def start_ffmpeg(src, headers="", live=False, realtime=False, start=0.0):
 
 BYTES_PER_SEC = SAMPLE_RATE * 2
 LIVE_FUDGE = 1.0     # live: our audio is read a little after the player's edge sees it (seconds)
+PLAYER_STALE = 3.0   # seconds without a report from the page before the player counts as standing still
 SEEK_SILENCE = 0.8   # seconds of silence sent on a seek, to end the sentence from before it
 
 
@@ -266,6 +268,8 @@ class Playback(Source):
         self.silence = 0                 # bytes of silence still to send before the new spot
         self.next_seg = None
         self.retries = 0
+        self.stall = 0                   # reports in a row where the player says "playing" but does not move
+        self.last_seek = None            # (wall time, video seconds) of the latest restart
 
     # -- engine delay, measured as we go
     def note_latency(self, sec):
@@ -281,9 +285,14 @@ class Playback(Source):
         p = self.player
         if not p:
             return None
-        return p["pos"] + ((time.time() - p["wall"]) * p["rate"] if p["playing"] else 0.0)
+        # The page reports twice a second. If the reports stop (tab in the background, phone
+        # asleep, page closed), assume the player is not moving instead of running ahead forever.
+        elapsed = min(time.time() - p["wall"], PLAYER_STALE)
+        return p["pos"] + (elapsed * p["rate"] if p["playing"] else 0.0)
 
     def media_now(self):
+        if self.silence and self.next_seg is not None:
+            return self.next_seg  # restarting: the old segment's numbers no longer mean anything
         a, m, _ = self.segs[-1]
         return m + self.pos / BYTES_PER_SEC - a
 
@@ -294,13 +303,30 @@ class Playback(Source):
                 return
             if duration:
                 self.duration = duration
+            now = time.time()
+            prev = self.player or None
             predicted = self.player_now()
-            if predicted is not None and abs(pos - predicted) > 1.5:
+            moved = True
+            if prev:
+                gap = now - prev["wall"]
+                moved = abs(pos - prev["pos"]) >= 0.3 or gap < 0.3
+                # "Playing" but not moving (buffering after a seek, a phone that paused without
+                # saying so): after two such reports treat the player as paused.
+                if playing and prev["raw"] and gap >= 0.3 and pos - prev["pos"] < 0.25 * gap * (rate or 1.0):
+                    self.stall += 1
+                else:
+                    self.stall = 0
+            effective = playing and self.stall < 2
+            # A seek is a jump in the player's position. A player that stands still is not one,
+            # and neither is the target we have just restarted at.
+            if predicted is not None and moved and abs(pos - predicted) > 1.5:
                 media = self.media_now()
+                recent = self.last_seek and now - self.last_seek[0] < 3 and abs(pos - self.last_seek[1]) < 1.5
                 # A small step back into audio we already sent needs nothing; anything else restarts.
-                if not (media - self.lead - 1 <= pos <= media):
+                if not recent and not (media - self.lead - 1 <= pos <= media):
                     self.want = pos
-            self.player = {"pos": pos, "wall": time.time(), "playing": playing, "rate": rate or 1.0}
+                    self.last_seek = (now, pos)
+            self.player = {"pos": pos, "wall": now, "playing": effective, "raw": playing, "rate": rate or 1.0}
 
     def clock(self):
         p = self.player
