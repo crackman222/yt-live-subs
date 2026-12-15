@@ -40,16 +40,16 @@
 /* Map our palette onto Basecoat's variable names. */
 :root {
   --background: var(--bg);
-  --foreground: var(--text);
+  /* --foreground: var(--text); */
   --card: var(--panel);
   --popover: var(--panel);
   --muted-foreground: var(--dim);
-  --border: var(--line);
+  /* --border: var(--line); */
   --input: var(--line);
-  --primary: var(--text);
+  /* --primary: var(--text); */
   --primary-foreground: var(--panel);
   --ring: var(--accent);
-  --radius: 6px;
+  /* --radius: 6px; */
   --font-sans: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif; /* Basecoat defaults to Geist */
 }
 
@@ -958,8 +958,21 @@ body.overlay .subs {
   border-radius: 10px;
 }
 
-#settings > article > section {
+#settings > article {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Both panels can be open: the accordion scrolls, the title and the Save row stay put. */
+#settings .accordion {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+}
+
+#settings > article > header,
+#settings > article > footer {
+  flex: none;
 }
 
 #settings::backdrop {
@@ -1022,3 +1035,12 @@ body.overlay .subs {
 #setMsg.bad {
   color: var(--err-text);
 }
+
+
+/* Subtitle style settings */
+.stylegrid { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; align-items: center; margin-bottom: 8px; }
+.stylegrid input[type=color] { width: 44px; height: 28px; padding: 0; }
+.subs .box { text-shadow: var(--sub-shadow, none); }
+.stylebg { padding: 14px 8px; border-radius: 8px; margin-bottom: 10px; background: linear-gradient(135deg, #3d6b8f, #8f6b3d 55%, #4a8f5e); font-size: var(--fs, 24px); }
+.stylegrid input[type=range] { width: 140px; }
+#stReset { margin-top: 4px; }

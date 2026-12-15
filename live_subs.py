@@ -39,9 +39,8 @@ SAMPLE_RATE = 16000
 CACHE = Path(os.environ.get("YT_LIVE_SUBS_CACHE", Path(__file__).resolve().parent / "models"))  # Whisper models
 KEY_FILE = Path.home() / ".cache" / "yt-live-subs" / "soniox_key"  # outside the project, so it never gets shared
 STATIC = Path(__file__).resolve().parent / "static"
-ASSETS = {"/basecoat.css": "text/css; charset=utf-8", "/basecoat.js": "text/javascript; charset=utf-8",
-          "/range.js": "text/javascript; charset=utf-8",
-          "/app.css": "text/css; charset=utf-8"}  # served from static/ (Basecoat + our own styles)
+ASSETS = {"/range.js": "text/javascript; charset=utf-8",
+          "/app.css": "text/css; charset=utf-8"}  # served from static/ (Basecoat and Tailwind come from a CDN)
 
 
 def log(*a):
